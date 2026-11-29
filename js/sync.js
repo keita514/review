@@ -73,6 +73,7 @@ async function apiRequest(path, { method = 'GET', query = '', body = null } = {}
   try {
     res = await fetch(`${API}${path}${query}`, {
       method,
+      cache: 'no-store',
       headers: {
         Authorization: `Bearer ${config.token}`,
         Accept: 'application/vnd.github+json',
@@ -257,7 +258,9 @@ async function writeRemoteState(sha, bundle, at, message) {
   };
   if (sha) body.sha = sha;
   const { status, json } = await apiRequest(contentsPath(STATE_PATH), { method: 'PUT', body });
-  if (status === 409) return { conflict: true };
+  if (status === 409 || (status === 422 && json?.message?.includes('"sha" wasn\'t supplied'))) {
+    return { conflict: true };
+  }
   if (status !== 200 && status !== 201) throw new Error(ghMessage(status, json));
   return { ok: true, sha: json && json.content ? json.content.sha : '' };
 }

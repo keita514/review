@@ -1,5 +1,5 @@
 // 静态资源离线缓存。改动任何前端文件后必须把 VERSION 加 1，否则手机还在用旧缓存
-const VERSION = 'review-v3';
+const VERSION = 'review-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -17,6 +17,7 @@ const ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];
+const STATIC_URLS = new Set(ASSETS.map(path => new URL(path, self.location.href).href));
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -35,6 +36,9 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  url.search = '';
+  if (!STATIC_URLS.has(url.href)) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
