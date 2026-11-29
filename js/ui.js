@@ -1,5 +1,7 @@
-// 界面层：渲染 8 个界面，所有数据操作都经过 store.js
+// 界面层：渲染页面与交互，所有数据操作都经过 store.js，同步只调 sync.js
 import * as store from './store.js';
+import * as sync from './sync.js';
+import { ALL, OWNERS, TYPES, ownerName, typeName } from './model.js';
 import { isDue, masteryLabel } from './rules.js';
 
 const app = document.getElementById('app');
@@ -38,7 +40,7 @@ export function toast(message) {
   toastEl.textContent = message;
   toastEl.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { toastEl.hidden = true; }, 2000);
+  toast.timer = setTimeout(() => { toastEl.hidden = true; }, 2400);
 }
 
 export function dialog({ title, message = '', buttons, variant = '' }) {
@@ -84,6 +86,34 @@ function actionSheet(title, actions) {
   });
 }
 
+function promptDialog({ title, message = '', value = '', placeholder = '' }) {
+  return new Promise(resolve => {
+    modalEl.innerHTML = `
+      <div class="modal-card">
+        <div class="modal-title">${esc(title)}</div>
+        ${message ? `<div class="modal-msg">${esc(message)}</div>` : ''}
+        <input class="prompt-input" id="prompt-input" type="text" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(value)}">
+        <div class="modal-actions">
+          <button class="btn btn-outline" data-act="cancel" type="button">取消</button>
+          <button class="btn btn-primary" data-act="ok" type="button">确定</button>
+        </div>
+      </div>`;
+    modalEl.hidden = false;
+    const input = document.getElementById('prompt-input');
+    const close = value => {
+      modalEl.hidden = true;
+      modalEl.innerHTML = '';
+      modalEl.onclick = null;
+      resolve(value);
+    };
+    modalEl.querySelector('[data-act="cancel"]').onclick = () => close(null);
+    modalEl.querySelector('[data-act="ok"]').onclick = () => close(input.value.trim() || null);
+    input.onkeydown = event => { if (event.key === 'Enter') close(input.value.trim() || null); };
+    modalEl.onclick = event => { if (event.target === modalEl) close(null); };
+    setTimeout(() => input.focus(), 60);
+  });
+}
+
 function fmtDate(ts) {
   const d = new Date(ts);
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -92,6 +122,10 @@ function fmtDate(ts) {
 function fmtTime(ts) {
   const d = new Date(ts);
   return `${fmtDate(ts)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function optionsHtml(list, value) {
+  return list.map(item => `<option value="${esc(item.value)}" ${item.value === value ? 'selected' : ''}>${esc(item.label)}</option>`).join('');
 }
 
 async function compressImage(blob, maxSide = 1600, quality = 0.8) {
@@ -119,33 +153,79 @@ function openViewer(url) {
 
 // ---------- 首页 ----------
 
+function planCardHtml(plan, tagsById, kbsById) {
+  const total = plan.queue.length;
+  const done = Math.min(plan.progress || 0, total);
+  const left = Math.max(total - done, 0);
+  const finished = total > 0 && left === 0;
+  const meta = !total
+    ? '还没有符合范围的知识'
+    : finished ? '全部看完啦，真棒！' : `还剩 ${left} 张 · 已复习 ${done}/${total}`;
+  return `
+    <section class="plan-card">
+      <div class="plan-head">
+        <a class="plan-name" href="#/review/${esc(plan.id)}">${esc(plan.name)}</a>
+        <a class="icon-btn" href="#/plan/edit/${esc(plan.id)}" aria-label="编辑计划">✏️</a>
+      </div>
+      <div class="plan-meta">${esc(meta)}</div>
+      <div class="plan-scope">${esc(scopeSummary(plan, kbsById, tagsById))}</div>
+      <div class="plan-actions">
+        <a class="btn btn-play" href="#/review/${esc(plan.id)}">${finished ? '再看一遍' : '继续复习'} ▶</a>
+        <a class="btn btn-round" href="#/plan/restart/${esc(plan.id)}" aria-label="重新开始">↻</a>
+      </div>
+    </section>`;
+}
+
+function scopeSummary(plan, kbsById, tagsById) {
+  if (!(plan.scope || []).length) return '还没设置范围';
+  const parts = plan.scope.map(entry => {
+    const kb = kbsById.get(entry.kbId);
+    let tag;
+    if (entry.tagId === ALL) tag = '全部章节';
+    else if (!entry.tagId) tag = '未分章节';
+    else {
+      const found = tagsById.get(entry.tagId);
+      tag = found ? found.name : '已删章节';
+    }
+    const type = entry.type === ALL ? '全部类型' : typeName(entry.type);
+    return `${kb ? kb.name : '已删库'} · ${tag} · ${type}`;
+  });
+  return '📎 ' + parts.join('　|　');
+}
+
 export async function renderHome() {
-  const [tinaPlan, kakaPlan] = await Promise.all(store.OWNERS.map(o => store.getPlan(o.id)));
-  const plans = { tina: tinaPlan, kaka: kakaPlan };
-  const cards = store.OWNERS.map(o => {
-    const plan = plans[o.id];
-    const total = plan.queue.length;
-    const done = Math.min(plan.progress, total);
-    const left = Math.max(total - done, 0);
-    const finished = total > 0 && left === 0;
-    const meta = !total
-      ? '还没有复习计划'
-      : finished ? '全部看完啦，真棒！' : `还剩 ${left} 张 · 已复习 ${done}/${total}`;
-    return `
-      <section class="owner-card owner-${o.id}">
+  await store.cleanAllPlans();
+  const [kbs, tags] = await Promise.all([store.listKbs(), store.listAllTags()]);
+  const kbsById = new Map(kbs.map(kb => [kb.id, kb]));
+  const tagsById = new Map(tags.map(tag => [tag.id, tag]));
+  const blocks = [];
+  for (const owner of OWNERS) {
+    const plans = await store.listPlans(owner.id);
+    const cards = plans.map(plan => planCardHtml(plan, tagsById, kbsById)).join('');
+    const left = plans.reduce((sum, plan) => sum + Math.max(plan.queue.length - Math.min(plan.progress || 0, plan.queue.length), 0), 0);
+    const meta = plans.length
+      ? `${plans.length} 份计划 · 共剩 ${left} 张`
+      : '还没有复习计划';
+    blocks.push(`
+      <section class="owner-card owner-${owner.id}">
         <div class="owner-head">
-          <div class="owner-avatar">${OWNER_EMOJI[o.id] || '🐣'}</div>
-          <div>
-            <div class="owner-name">${esc(o.name)}</div>
+          <div class="owner-avatar">${OWNER_EMOJI[owner.id] || '🐣'}</div>
+          <div class="owner-title">
+            <div class="owner-name">${esc(owner.name)}</div>
             <div class="owner-meta">${esc(meta)}</div>
           </div>
+          <a class="icon-btn icon-btn-dark" href="#/kb/${owner.id}" aria-label="知识库管理">📚</a>
         </div>
-        <div class="owner-actions">
-          <a class="btn btn-play" href="#/review/${o.id}">${finished ? '再看一遍' : '继续复习'} ▶</a>
-          <a class="btn btn-round" href="#/restart/${o.id}" aria-label="重新开始">↻</a>
-        </div>
-      </section>`;
-  }).join('');
+        <div class="plan-list">${cards}</div>
+        <a class="btn btn-ghost" href="#/plan/new/${owner.id}">➕ 新建复习计划</a>
+      </section>`);
+  }
+  const syncInfo = await sync.status();
+  const syncNote = !syncInfo.configured
+    ? '☁️ 远端同步：未配置'
+    : syncInfo.pending || syncInfo.pendingImages
+      ? `☁️ 待上传 ${syncInfo.pending + syncInfo.pendingImages} 项`
+      : '☁️ 已和远端一致';
   setPage(`
     <div class="page">
       <header class="topbar"><h1>复习工具 🎈</h1></header>
@@ -154,14 +234,17 @@ export async function renderHome() {
           <a class="btn btn-add" href="#/new">➕ 知识新增</a>
           <a class="btn btn-soft" href="#/manage">🗂️ 知识维护</a>
         </div>
-        <div class="owner-list">${cards}</div>
+        <div class="owner-list">${blocks.join('')}</div>
       </main>
-      <footer class="footer-link"><a href="#/backup">💾 备份与恢复</a></footer>
+      <footer class="footer-link">
+        <a href="#/sync">${esc(syncNote)}</a>
+        <a href="#/backup">💾 备份与恢复</a>
+      </footer>
     </div>
   `);
 }
 
-// ---------- 新增 / 编辑 ----------
+// ---------- 新增 / 编辑知识 ----------
 
 export async function renderForm(id) {
   const editing = Boolean(id);
@@ -180,9 +263,15 @@ export async function renderForm(id) {
     editing,
     id,
     owner: knowledge ? knowledge.owner : 'kaka',
+    kbId: knowledge ? knowledge.kbId : '',
+    tagId: knowledge ? (knowledge.tagId || '') : '',
+    type: knowledge ? knowledge.type : TYPES[0].id,
     items,
-    removedIds: [],
+    kbs: [],
+    tags: [],
   };
+  await loadFormKbs();
+  await loadFormTags();
 
   setPage(`
     <div class="page">
@@ -194,14 +283,15 @@ export async function renderForm(id) {
         <label class="field">
           <span class="field-label">👧 归属</span>
           <select id="f-owner" ${editing ? 'disabled' : ''}>
-            ${store.OWNERS.map(o => `<option value="${o.id}" ${o.id === form.owner ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
+            ${optionsHtml(OWNERS.map(o => ({ value: o.id, label: `${OWNER_EMOJI[o.id] || ''} ${o.name}` })), form.owner)}
           </select>
           ${editing ? '<span class="hint">归属不能修改</span>' : ''}
         </label>
+        <div id="cascade">${cascadeHtml()}</div>
         <label class="field">
           <span class="field-label">🏷️ 类型</span>
           <select id="f-type">
-            ${store.TYPES.map(t => `<option value="${t.id}" ${knowledge && knowledge.type === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+            ${optionsHtml(TYPES.map(t => ({ value: t.id, label: `${TYPE_EMOJI[t.id] || ''} ${t.name}` })), form.type)}
           </select>
         </label>
         <label class="field">
@@ -230,9 +320,95 @@ export async function renderForm(id) {
     </div>
   `);
 
+  bindCascade();
+  bindFormImages();
+  document.getElementById('f-owner').onchange = async event => {
+    form.owner = event.target.value;
+    form.kbId = '';
+    form.tagId = '';
+    await loadFormKbs();
+    await loadFormTags();
+    repaintCascade();
+  };
+  document.getElementById('f-type').onchange = event => { form.type = event.target.value; };
+  document.getElementById('btn-save').onclick = saveForm;
+}
+
+async function loadFormKbs() {
+  form.kbs = await store.listKbs(form.owner);
+  if (!form.kbs.some(kb => kb.id === form.kbId)) form.kbId = form.kbs.length ? form.kbs[0].id : '';
+}
+
+async function loadFormTags() {
+  form.tags = form.kbId ? await store.listTags(form.kbId) : [];
+  if (form.tagId && !form.tags.some(tag => tag.id === form.tagId)) form.tagId = '';
+}
+
+function cascadeHtml() {
+  const kbOptions = form.kbs.length
+    ? optionsHtml(form.kbs.map(kb => ({ value: kb.id, label: kb.name })), form.kbId)
+    : '<option value="">还没有知识库</option>';
+  const tagOptions = optionsHtml(
+    [{ value: '', label: '（未分章节）' }].concat(form.tags.map(tag => ({ value: tag.id, label: tag.name }))),
+    form.tagId
+  );
+  return `
+    <div class="field">
+      <span class="field-label">📚 知识库</span>
+      <div class="pick-row">
+        <select id="f-kb" ${form.kbs.length ? '' : 'disabled'}>${kbOptions}</select>
+        <button class="btn btn-mini" id="btn-new-kb" type="button" title="新建知识库">＋</button>
+      </div>
+    </div>
+    <div class="field">
+      <span class="field-label">📑 章节 / 标签</span>
+      <div class="pick-row">
+        <select id="f-tag" ${form.kbId ? '' : 'disabled'}>${tagOptions}</select>
+        <button class="btn btn-mini" id="btn-new-tag" type="button" title="新建章节" ${form.kbId ? '' : 'disabled'}>＋</button>
+      </div>
+      <span class="hint">章节用来对应课本的课 / 单元</span>
+    </div>`;
+}
+
+function repaintCascade() {
+  const box = document.getElementById('cascade');
+  box.innerHTML = cascadeHtml();
+  bindCascade();
+}
+
+function bindCascade() {
+  document.getElementById('f-kb').onchange = async event => {
+    form.kbId = event.target.value;
+    form.tagId = '';
+    await loadFormTags();
+    repaintCascade();
+  };
+  document.getElementById('f-tag').onchange = event => { form.tagId = event.target.value; };
+  document.getElementById('btn-new-kb').onclick = async () => {
+    const name = await promptDialog({ title: '新建知识库', placeholder: '例如 新概念第一册', value: '' });
+    if (!name) return;
+    const kb = await store.addKb({ owner: form.owner, name });
+    await loadFormKbs();
+    form.kbId = kb.id;
+    repaintCascade();
+    toast('已新建知识库');
+  };
+  document.getElementById('btn-new-tag').onclick = async () => {
+    if (!form.kbId) { toast('先选一个知识库'); return; }
+    const name = await promptDialog({ title: '新建章节', placeholder: '例如 Lesson 3', value: '' });
+    if (!name) return;
+    const tag = await store.addTag({ kbId: form.kbId, name });
+    await loadFormTags();
+    form.tagId = tag.id;
+    repaintCascade();
+    toast('已新建章节');
+  };
+}
+
+function bindFormImages() {
   const thumbsEl = document.getElementById('thumbs');
   const countEl = document.getElementById('img-count');
-  const paintThumbs = () => {
+  const paint = () => {
     thumbsEl.innerHTML = form.items.map((item, index) => `
       <div class="thumb">
         <img src="${esc(item.url)}" alt="" data-view="${index}">
@@ -240,16 +416,15 @@ export async function renderForm(id) {
       </div>`).join('');
     countEl.textContent = String(form.items.length);
   };
-  paintThumbs();
+  paint();
 
   thumbsEl.onclick = event => {
     const del = event.target.closest('[data-del]');
     if (del) {
       const index = Number(del.dataset.del);
       const [removed] = form.items.splice(index, 1);
-      if (removed.kind === 'id') form.removedIds.push(removed.id);
       if (removed.url) URL.revokeObjectURL(removed.url);
-      paintThumbs();
+      paint();
       return;
     }
     const view = event.target.closest('[data-view]');
@@ -264,7 +439,7 @@ export async function renderForm(id) {
       form.items.push({ kind: 'new', blob: file, url: objUrl(file) });
     }
     event.target.value = '';
-    paintThumbs();
+    paint();
   };
 
   document.getElementById('btn-hand').onclick = async () => {
@@ -272,10 +447,8 @@ export async function renderForm(id) {
     const blob = await openHandwriting();
     if (!blob) return;
     form.items.push({ kind: 'new', blob, url: objUrl(blob) });
-    paintThumbs();
+    paint();
   };
-
-  document.getElementById('btn-save').onclick = saveForm;
 }
 
 async function saveForm() {
@@ -288,25 +461,29 @@ async function saveForm() {
     nameInput.focus();
     return;
   }
+  if (!form.kbId) {
+    errorEl.textContent = '先选一个知识库（点右边的 ＋ 新建）';
+    errorEl.hidden = false;
+    return;
+  }
   errorEl.hidden = true;
   const btn = document.getElementById('btn-save');
   btn.disabled = true;
   try {
-    const type = document.getElementById('f-type').value;
-    const text = document.getElementById('f-text').value;
     const imageIds = [];
     for (const item of form.items) {
       if (item.kind === 'id') imageIds.push(item.id);
       else imageIds.push(await store.saveImage(await compressImage(item.blob)));
     }
-    const owner = form.editing ? form.owner : document.getElementById('f-owner').value;
+    const type = document.getElementById('f-type').value;
+    const text = document.getElementById('f-text').value;
     if (form.editing) {
-      await store.updateKnowledge(form.id, { type, name, text, imageIds });
+      await store.updateKnowledge(form.id, { type, name, text, kbId: form.kbId, tagId: form.tagId, imageIds });
+      toast('已保存修改');
     } else {
-      await store.addKnowledge({ owner, type, name, text, imageIds });
+      await store.addKnowledge({ owner: form.owner, kbId: form.kbId, tagId: form.tagId, type, name, text, imageIds });
+      toast('已保存，并加入命中的复习计划');
     }
-    if (form.removedIds.length) await store.deleteImages(form.removedIds);
-    toast(form.editing ? '已保存修改' : `已保存，并加入${store.ownerName(owner)}的复习计划`);
     location.hash = form.editing ? '#/manage' : '#/';
   } catch (error) {
     errorEl.textContent = '保存失败：' + (error.message || error);
@@ -319,23 +496,66 @@ async function saveForm() {
 
 export async function renderManage() {
   const scrollY = window.scrollY;
-  const list = await store.listKnowledge();
+  const filter = { owner: '', kbId: '', tagId: '' };
+  const kbs = await store.listKbs();
+  const tags = await store.listAllTags();
+  const kbName = new Map(kbs.map(kb => [kb.id, kb.name]));
+  const tagName = new Map(tags.map(tag => [tag.id, tag.name]));
   setPage(`
     <div class="page">
       <header class="topbar">
         <a class="back" href="#/">←</a>
         <h1>知识维护</h1>
-        <span class="topbar-meta">共 ${list.length} 条</span>
+        <span class="topbar-meta" id="count"></span>
       </header>
       <main class="content list-page">
         <input class="search" id="q" type="search" placeholder="🔍 搜一搜知识名" value="${esc(lastQuery)}">
+        <div class="filter-row">
+          <select id="fl-owner">
+            ${optionsHtml([{ value: '', label: '全部人' }].concat(OWNERS.map(o => ({ value: o.id, label: o.name }))), '')}
+          </select>
+          <select id="fl-kb">${optionsHtml([{ value: '', label: '全部知识库' }].concat(kbs.map(kb => ({ value: kb.id, label: kb.name }))), '')}</select>
+          <select id="fl-tag">${optionsHtml([{ value: '', label: '全部章节' }], '')}</select>
+        </div>
         <ul class="klist" id="klist"></ul>
       </main>
     </div>
   `);
 
   const listEl = document.getElementById('klist');
+  const countEl = document.getElementById('count');
+  const tagSelect = document.getElementById('fl-tag');
+  const kbSelect = document.getElementById('fl-kb');
+  const kbOwner = new Map(kbs.map(kb => [kb.id, kb.owner]));
+  let list = [];
+
+  const repaintTags = () => {
+    const scoped = tags.filter(tag => (filter.kbId
+      ? tag.kbId === filter.kbId
+      : !filter.owner || kbOwner.get(tag.kbId) === filter.owner));
+    tagSelect.innerHTML = optionsHtml(
+      [{ value: '', label: '全部章节' }, { value: '__none', label: '未分章节' }].concat(scoped.map(tag => ({ value: tag.id, label: tag.name }))),
+      filter.tagId
+    );
+    if (filter.tagId && !scoped.some(tag => tag.id === filter.tagId)) {
+      filter.tagId = filter.tagId === '__none' ? filter.tagId : '';
+      tagSelect.value = filter.tagId;
+    }
+    const kbOptions = kbs.filter(kb => !filter.owner || kb.owner === filter.owner);
+    kbSelect.innerHTML = optionsHtml([{ value: '', label: '全部知识库' }].concat(kbOptions.map(kb => ({ value: kb.id, label: kb.name }))), filter.kbId);
+  };
+
+  const load = async () => {
+    list = await store.listKnowledge({ owner: filter.owner, kbId: filter.kbId });
+    if (filter.tagId) {
+      const want = filter.tagId === '__none' ? '' : filter.tagId;
+      list = list.filter(knowledge => (knowledge.tagId || '') === want);
+    }
+    paint();
+  };
+
   const paint = () => {
+    countEl.textContent = `共 ${list.length} 条`;
     const query = lastQuery.trim().toLowerCase();
     const filtered = query ? list.filter(k => k.name.toLowerCase().includes(query)) : list;
     if (!list.length) {
@@ -348,29 +568,56 @@ export async function renderManage() {
     }
     listEl.innerHTML = filtered.map(k => {
       const label = masteryLabel(k.mastery);
+      const sub = [
+        `${OWNER_EMOJI[k.owner] || ''} ${ownerName(k.owner)}`,
+        kbName.get(k.kbId) || '未归库',
+        k.tagId ? (tagName.get(k.tagId) || '已删章节') : '未分章节',
+        typeName(k.type),
+        fmtDate(k.createdAt),
+        k.imageIds.length ? `🖼 ${k.imageIds.length}` : '',
+      ].filter(Boolean).join(' · ');
       return `
-      <li class="krow" data-id="${esc(k.id)}">
-        <div class="krow-main">
-          <div class="krow-name">${esc(k.name)}</div>
-          <div class="krow-sub">${OWNER_EMOJI[k.owner] || ''} ${esc(store.ownerName(k.owner))} · ${fmtDate(k.createdAt)} · ${esc(store.typeName(k.type))}${k.imageIds.length ? ` · 🖼 ${k.imageIds.length}` : ''}</div>
-        </div>
-        <span class="chip chip-${label.tone}">${esc(label.text)}</span>
-        <button class="more" data-more="${esc(k.id)}" aria-label="更多操作" type="button">⋯</button>
-      </li>`;
+        <li class="krow" data-id="${esc(k.id)}">
+          <div class="krow-main">
+            <div class="krow-name">${esc(k.name)}</div>
+            <div class="krow-sub">${esc(sub)}</div>
+          </div>
+          <span class="chip chip-${label.tone}">${esc(label.text)}</span>
+          <button class="more" data-more="${esc(k.id)}" aria-label="更多操作" type="button">⋯</button>
+        </li>`;
     }).join('');
   };
-  paint();
+
+  repaintTags();
+  load();
 
   document.getElementById('q').oninput = event => {
     lastQuery = event.target.value;
     paint();
   };
+  document.getElementById('fl-owner').onchange = async event => {
+    filter.owner = event.target.value;
+    filter.kbId = '';
+    filter.tagId = '';
+    await repaintTags();
+    load();
+  };
+  document.getElementById('fl-kb').onchange = async event => {
+    filter.kbId = event.target.value;
+    filter.tagId = '';
+    await repaintTags();
+    load();
+  };
+  tagSelect.onchange = event => {
+    filter.tagId = event.target.value;
+    load();
+  };
 
-  listEl.onclick = async event => {
+  listEl.onclick = event => {
     const more = event.target.closest('[data-more]');
     if (more) {
       event.stopPropagation();
-      await openRowActions(more.dataset.more);
+      openRowActions(more.dataset.more);
       return;
     }
     const row = event.target.closest('[data-id]');
@@ -409,7 +656,7 @@ async function openRowActions(id) {
   } else if (value === 'delete') {
     const ok = await confirmDialog({
       title: '删除知识',
-      message: `删除「${knowledge.name}」后无法恢复。`,
+      message: `删除「${knowledge.name}」后，它会在所有复习计划里消失，并同步到其他设备。`,
       okText: '删除',
       danger: true,
     });
@@ -421,16 +668,328 @@ async function openRowActions(id) {
   }
 }
 
-// ---------- 重新开始 ----------
+// ---------- 知识库与章节管理 ----------
 
-export async function renderRestart(owner) {
-  const counts = { tina: await store.countRanges('tina'), kaka: await store.countRanges('kaka') };
-  const state = { owner, ranges: { due: true, discarded: false, mastered: false } };
+export async function renderKb(owner) {
+  const state = { owner: OWNERS.some(o => o.id === owner) ? owner : OWNERS[0].id };
 
+  const page = () => {
+    setPage(`
+      <div class="page">
+        <header class="topbar">
+          <a class="back" href="#/">←</a>
+          <h1>知识库 · 章节</h1>
+        </header>
+        <main class="content form">
+          <div class="chip-row">
+            ${OWNERS.map(ownerItem => `<button class="switch ${ownerItem.id === state.owner ? `switch-on owner-${ownerItem.id}` : ''}" data-owner="${ownerItem.id}" type="button">${OWNER_EMOJI[ownerItem.id] || ''} ${esc(ownerItem.name)}</button>`).join('')}
+          </div>
+          <div id="kb-list"></div>
+        </main>
+        <div class="bottombar">
+          <button class="btn btn-primary btn-block" id="btn-new-kb" type="button">➕ 新建知识库</button>
+        </div>
+      </div>
+    `);
+    document.querySelectorAll('[data-owner]').forEach(btn => {
+      btn.onclick = () => {
+        state.owner = btn.dataset.owner;
+        page();
+      };
+    });
+    document.getElementById('btn-new-kb').onclick = async () => {
+      const name = await promptDialog({ title: '新建知识库', placeholder: '例如 口算题卡 / 英语课本' });
+      if (!name) return;
+      await store.addKb({ owner: state.owner, name });
+      toast('已新建');
+      paint();
+    };
+    paint();
+  };
+
+  const paint = async () => {
+    const box = document.getElementById('kb-list');
+    const kbs = await store.listKbs(state.owner);
+    if (!kbs.length) {
+      box.innerHTML = '<p class="empty">🧺 还没有知识库<br>点下面的「新建知识库」开始</p>';
+      return;
+    }
+    const parts = [];
+    for (const kb of kbs) {
+      const counts = await store.kbCounts(kb.id);
+      const tags = await store.listTags(kb.id);
+      const tagRows = tags.length
+        ? (await Promise.all(tags.map(async tag => {
+            const used = await store.tagCounts(tag.id);
+            return `
+              <div class="tag-row" data-tag="${esc(tag.id)}">
+                <span class="tag-name">${esc(tag.name)}</span>
+                <span class="tag-count">${used} 条</span>
+                <button class="icon-btn" data-tag-act="rename" type="button" aria-label="重命名">✏️</button>
+                <button class="icon-btn" data-tag-act="remove" type="button" aria-label="删除">🗑️</button>
+              </div>`;
+          }))).join('')
+        : '<p class="hint">这个知识库还没有章节，可以在下面添加，或直接新增知识时选「未分章节」</p>';
+      parts.push(`
+        <section class="kb-card">
+          <div class="kb-head">
+            <span class="kb-name">${esc(kb.name)}</span>
+            <span class="tag-count">${counts.tags} 章节 · ${counts.knowledge} 知识</span>
+            <button class="icon-btn" data-kb="rename" data-id="${esc(kb.id)}" type="button" aria-label="重命名">✏️</button>
+            <button class="icon-btn" data-kb="remove" data-id="${esc(kb.id)}" type="button" aria-label="删除">🗑️</button>
+          </div>
+          ${tagRows}
+          <button class="btn btn-mini btn-inline" data-kb="add-tag" data-id="${esc(kb.id)}" type="button">＋ 新建章节</button>
+        </section>`);
+    }
+    box.innerHTML = parts.join('');
+
+    box.onclick = async event => {
+      const tagBtn = event.target.closest('[data-tag-act]');
+      if (tagBtn) {
+        const row = tagBtn.closest('[data-tag]');
+        const tagId = row.dataset.tag;
+        const tag = await store.getTag(tagId);
+        if (!tag) return;
+        if (tagBtn.dataset.tagAct === 'rename') {
+          const name = await promptDialog({ title: '重命名章节', value: tag.name });
+          if (name) { await store.renameTag(tagId, name); paint(); }
+          return;
+        }
+        const used = await store.tagCounts(tagId);
+        const choice = await dialog({
+          title: `删除章节「${tag.name}」`,
+          message: used ? `下面有 ${used} 条知识，选一种处理方式。` : '这个章节还没有知识。',
+          variant: 'sheet',
+          buttons: used
+            ? [
+                { text: '知识移到未分章节', value: 'to-none' },
+                { text: `连同 ${used} 条知识一起删除`, value: 'cascade', kind: 'danger' },
+                { text: '取消', value: null },
+              ]
+            : [{ text: '删除章节', value: 'empty-only', kind: 'danger' }, { text: '取消', value: null }],
+        });
+        if (!choice) return;
+        const result = await store.removeTag(tagId, choice);
+        toast(choice === 'cascade' ? `已删除章节和 ${result.removed} 条知识` : choice === 'to-none' ? `已把 ${result.moved} 条移到未分章节` : '已删除章节');
+        paint();
+        return;
+      }
+      const kbBtn = event.target.closest('[data-kb]');
+      if (!kbBtn) return;
+      const kbId = kbBtn.dataset.id;
+      const kb = await store.getKb(kbId);
+      if (!kb) return;
+      if (kbBtn.dataset.kb === 'rename') {
+        const name = await promptDialog({ title: '重命名知识库', value: kb.name });
+        if (name) { await store.renameKb(kbId, name); paint(); }
+        return;
+      }
+      if (kbBtn.dataset.kb === 'add-tag') {
+        const name = await promptDialog({ title: `在「${kb.name}」下新建章节`, placeholder: '例如 Lesson 3' });
+        if (name) { await store.addTag({ kbId, name }); paint(); }
+        return;
+      }
+      const counts = await store.kbCounts(kbId);
+      if (!counts.tags && !counts.knowledge) {
+        const ok = await confirmDialog({ title: '删除知识库', message: `删除「${kb.name}」`, okText: '删除', danger: true });
+        if (ok) { await store.removeKb(kbId); toast('已删除'); paint(); }
+        return;
+      }
+      const choice = await confirmDialog({
+        title: '删除知识库',
+        message: `「${kb.name}」下有 ${counts.tags} 个章节、${counts.knowledge} 条知识。删除会把它们全部清掉，且会同步到另一台手机。`,
+        okText: '连同一并删除',
+        danger: true,
+      });
+      if (choice) {
+        await store.removeKb(kbId, 'cascade');
+        toast('已删除知识库及其内容');
+        paint();
+      }
+    };
+  };
+
+  page();
+}
+
+// ---------- 计划编辑 ----------
+
+let planForm = null;
+
+export async function renderPlanEdit(planId, owner) {
+  const plan = planId ? await store.getPlan(planId) : null;
+  if (planId && !plan) {
+    toast('计划不存在');
+    location.hash = '#/';
+    return;
+  }
+  const useOwner = plan ? plan.owner : (OWNERS.some(o => o.id === owner) ? owner : OWNERS[0].id);
+  const kbs = await store.listKbs(useOwner);
+  const tags = await store.listAllTags();
+  const tagsOf = kbId => tags.filter(tag => tag.kbId === kbId);
+  planForm = {
+    id: planId,
+    owner: useOwner,
+    name: plan ? plan.name : '',
+    ranges: { discarded: false, due: true, mastered: false, ...(plan ? plan.ranges || {} : {}) },
+    entries: plan ? (plan.scope || []).map(entry => ({ ...entry })) : (kbs.length ? [{ kbId: kbs[0].id, tagId: ALL, type: ALL }] : []),
+  };
+
+  setPage(`
+    <div class="page">
+      <header class="topbar">
+        <a class="back" href="#/">←</a>
+        <h1>${planId ? '编辑计划' : '新建计划'}</h1>
+        ${planId ? `<button class="icon-btn" id="btn-del-plan" type="button" aria-label="删除计划">🗑️</button>` : ''}
+      </header>
+      <main class="content form">
+        <div class="field">
+          <span class="field-label">👧 归属</span>
+          <div class="owner-static">${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
+        </div>
+        <label class="field">
+          <span class="field-label">📛 计划名 *</span>
+          <input id="p-name" type="text" autocomplete="off" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
+        </label>
+        <div class="field">
+          <span class="field-label">🎯 包含哪些知识（任一条命中就算）</span>
+          <div id="entries"></div>
+          <button class="btn btn-mini btn-inline" id="btn-add-entry" type="button" ${kbs.length ? '' : 'disabled'}>＋ 再加一条范围</button>
+          ${kbs.length ? '' : '<span class="hint">这个还没有知识库，先去「📚 知识库 · 章节」建一个</span>'}
+        </div>
+        <div class="field">
+          <span class="field-label">🔥 熟练度范围</span>
+          <div class="check-list" id="ranges">
+            ${[['due', '⭐ 需复习（0–10）'], ['mastered', '🏆 熟练（100）'], ['discarded', '🙈 废弃（-1）']]
+              .map(([key, label]) => `
+                <label class="check-row">
+                  <input type="checkbox" data-range="${key}" ${planForm.ranges[key] ? 'checked' : ''}>
+                  <span>${label}</span>
+                </label>`).join('')}
+          </div>
+        </div>
+        <p class="form-error" id="plan-error" hidden></p>
+      </main>
+      <div class="bottombar">
+        <button class="btn btn-primary btn-block" id="btn-save-plan" type="button">${planId ? '✔️ 保存计划' : '✔️ 创建计划'}</button>
+      </div>
+    </div>
+  `);
+
+  const entriesEl = document.getElementById('entries');
+  const paintEntries = () => {
+    entriesEl.innerHTML = planForm.entries.length
+      ? planForm.entries.map((entry, index) => {
+          const tagList = [{ value: ALL, label: '全部章节' }, { value: '', label: '未分章节' }]
+            .concat(tagsOf(entry.kbId).map(tag => ({ value: tag.id, label: tag.name })));
+          return `
+            <div class="entry-row" data-index="${index}">
+              <select data-field="kbId">
+                ${optionsHtml(kbs.map(kb => ({ value: kb.id, label: kb.name })), entry.kbId)}
+              </select>
+              <select data-field="tagId">${optionsHtml(tagList, entry.tagId)}</select>
+              <select data-field="type">
+                ${optionsHtml([{ value: ALL, label: '全部类型' }].concat(TYPES.map(t => ({ value: t.id, label: t.name }))), entry.type)}
+              </select>
+              <button class="icon-btn" data-del="${index}" type="button" aria-label="删掉这一条">✕</button>
+            </div>`;
+        }).join('')
+        : '<p class="hint">还没有范围，点下面的「再加一条范围」</p>';
+    entriesEl.querySelectorAll('[data-del]').forEach(btn => {
+      btn.onclick = () => {
+        planForm.entries.splice(Number(btn.dataset.del), 1);
+        paintEntries();
+      };
+    });
+    entriesEl.querySelectorAll('.entry-row').forEach(row => {
+      const index = Number(row.dataset.index);
+      row.querySelectorAll('select').forEach(select => {
+        select.onchange = () => {
+          const field = select.dataset.field;
+          planForm.entries[index][field] = select.value;
+          if (field === 'kbId') {
+            planForm.entries[index].tagId = ALL;
+            paintEntries();
+          }
+        };
+      });
+    });
+  };
+  paintEntries();
+
+  document.getElementById('btn-add-entry').onclick = () => {
+    if (!kbs.length) return;
+    planForm.entries.push({ kbId: kbs[0].id, tagId: ALL, type: ALL });
+    paintEntries();
+  };
+  document.querySelectorAll('[data-range]').forEach(input => {
+    input.onchange = () => { planForm.ranges[input.dataset.range] = input.checked; };
+  });
+  const delBtn = document.getElementById('btn-del-plan');
+  if (delBtn) {
+    delBtn.onclick = async () => {
+      const ok = await confirmDialog({ title: '删除计划', message: `只删「${plan.name}」这条计划，知识本身保留。`, okText: '删除', danger: true });
+      if (!ok) return;
+      await store.removePlan(plan.id);
+      toast('已删除计划');
+      location.hash = '#/';
+    };
+  }
+
+  document.getElementById('btn-save-plan').onclick = async () => {
+    const errorEl = document.getElementById('plan-error');
+    const btn = document.getElementById('btn-save-plan');
+    const name = document.getElementById('p-name').value.trim();
+    if (!name) {
+      errorEl.textContent = '给计划起个名字吧';
+      errorEl.hidden = false;
+      return;
+    }
+    if (!planForm.entries.length) {
+      errorEl.textContent = '至少选一条范围';
+      errorEl.hidden = false;
+      return;
+    }
+    if (!Object.values(planForm.ranges).some(Boolean)) {
+      errorEl.textContent = '熟练度范围至少勾一个';
+      errorEl.hidden = false;
+      return;
+    }
+    errorEl.hidden = true;
+    btn.disabled = true;
+    try {
+      if (planId) {
+        const result = await store.updatePlan(planId, { name, scope: planForm.entries, ranges: planForm.ranges });
+        toast(`已保存 · 新增 ${result.added} 条、移出 ${result.dropped} 条`);
+      } else {
+        const created = await store.addPlan({ owner: useOwner, name, scope: planForm.entries, ranges: planForm.ranges });
+        toast(`已创建，共 ${created.queue.length} 张`);
+      }
+      location.hash = '#/';
+    } catch (error) {
+      errorEl.textContent = '保存失败：' + (error.message || error);
+      errorEl.hidden = false;
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---------- 重建计划 ----------
+
+export async function renderRestart(planId) {
+  const plan = await store.getPlan(planId);
+  if (!plan) {
+    toast('计划不存在');
+    location.hash = '#/';
+    return;
+  }
+  const counts = await store.planCounts(plan.id);
+  const state = { ranges: { discarded: false, due: true, mastered: false, ...(plan.ranges || {}) } };
   const rows = [
-    ['due', '🔥 需复习（0–10）'],
-    ['discarded', '🙈 废弃（-1）'],
-    ['mastered', '🏆 熟练（100）'],
+    ['due', '⭐ 需复习（0–10）', counts.due],
+    ['mastered', '🏆 熟练（100）', counts.mastered],
+    ['discarded', '🙈 废弃（-1）', counts.discarded],
   ];
 
   setPage(`
@@ -440,24 +999,20 @@ export async function renderRestart(owner) {
         <h1>重新开始</h1>
       </header>
       <main class="content form">
-        <label class="field">
-          <span class="field-label">👦 复习计划</span>
-          <select id="r-owner">
-            ${store.OWNERS.map(o => `<option value="${o.id}" ${o.id === owner ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
-          </select>
-        </label>
+        <div class="owner-static">${OWNER_EMOJI[plan.owner] || ''} ${esc(plan.name)}<span class="hint">${esc(ownerName(plan.owner))}</span></div>
         <div class="field">
-          <span class="field-label">✅ 选择范围（可多选）</span>
-          <div class="check-list" id="ranges">
-            ${rows.map(([key, label]) => `
+          <span class="field-label">✅ 重新出题的范围（可多选）</span>
+          <div class="check-list">
+            ${rows.map(([key, label, count]) => `
               <label class="check-row">
                 <input type="checkbox" data-range="${key}" ${state.ranges[key] ? 'checked' : ''}>
                 <span>${label}</span>
-                <span class="check-count" id="count-${key}"></span>
+                <span class="check-count">${count} 条</span>
               </label>`).join('')}
           </div>
         </div>
         <div class="summary" id="summary"></div>
+        <p class="hint">计数只统计这条计划范围内的知识，不含其他知识库。</p>
       </main>
       <div class="bottombar">
         <button class="btn btn-primary btn-block" id="btn-rebuild" type="button">重建复习计划</button>
@@ -467,20 +1022,10 @@ export async function renderRestart(owner) {
 
   const btn = document.getElementById('btn-rebuild');
   const summaryEl = document.getElementById('summary');
-
   const refresh = () => {
-    const c = counts[state.owner];
-    document.getElementById('count-due').textContent = `${c.due} 条`;
-    document.getElementById('count-discarded').textContent = `${c.discarded} 条`;
-    document.getElementById('count-mastered').textContent = `${c.mastered} 条`;
-    const total = (state.ranges.due ? c.due : 0) + (state.ranges.discarded ? c.discarded : 0) + (state.ranges.mastered ? c.mastered : 0);
-    summaryEl.innerHTML = `✨ 将重建「${esc(store.ownerName(state.owner))}」的复习计划<br>共 ${total} 条，进度从 0 开始`;
+    const total = rows.reduce((sum, [key, , count]) => sum + (state.ranges[key] ? count : 0), 0);
+    summaryEl.innerHTML = `✨ 将把「${esc(plan.name)}」打乱重出<br>共 ${total} 张，进度从 0 开始`;
     btn.disabled = total === 0;
-  };
-
-  document.getElementById('r-owner').onchange = event => {
-    state.owner = event.target.value;
-    refresh();
   };
   document.querySelectorAll('[data-range]').forEach(input => {
     input.onchange = () => {
@@ -488,42 +1033,46 @@ export async function renderRestart(owner) {
       refresh();
     };
   });
+  refresh();
 
   btn.onclick = async () => {
     btn.disabled = true;
     const ok = await confirmDialog({
       title: '重建复习计划',
-      message: `将重建「${store.ownerName(state.owner)}」的复习计划，当前进度会被清空。`,
+      message: `「${plan.name}」的当前进度会被清空，熟练度不变。`,
       okText: '重建',
     });
     if (!ok) { refresh(); return; }
-    const { count } = await store.rebuildPlan(state.owner, state.ranges);
-    if (!count) {
+    const result = await store.rebuildPlan(plan.id, state.ranges);
+    if (!result.count) {
       toast('没有符合条件的知识');
       refresh();
       return;
     }
-    toast(`已重建，共 ${count} 条`);
-    location.hash = '#/review/' + state.owner;
+    toast(`已重建，共 ${result.count} 张`);
+    location.hash = '#/review/' + plan.id;
   };
-
-  refresh();
 }
 
 // ---------- 复习 ----------
 
-export async function renderReview(owner) {
+export async function renderReview(planId) {
   // 每翻一张都会重建图片 URL，这里先回收上一张的，避免长会话内存增长
   resetPageState();
-  const plan = await store.cleanPlan(owner);
+  const plan = await store.cleanPlan(planId);
+  if (!plan) {
+    toast('计划不存在');
+    location.hash = '#/';
+    return;
+  }
   const total = plan.queue.length;
-  if (!total) return renderReviewEmpty(owner);
-  if (plan.progress >= total) return renderReviewDone(owner, total);
+  if (!total) return renderReviewEmpty(plan);
+  if (plan.progress >= total) return renderReviewDone(plan, total);
 
   const knowledge = await store.getKnowledge(plan.queue[plan.progress]);
   if (!knowledge) {
-    await store.advance(owner);
-    return renderReview(owner);
+    await store.advance(plan.id);
+    return renderReview(plan.id);
   }
 
   let expanded = false;
@@ -536,10 +1085,10 @@ export async function renderReview(owner) {
        <button class="btn act-text" data-action="relearn" type="button">重新复习</button>`;
 
   setPage(`
-    <div class="page review">
+    <div class="page review owner-${plan.owner}">
       <header class="topbar">
         <a class="back" href="#/">←</a>
-        <h1>${OWNER_EMOJI[owner] || ''} ${esc(store.ownerName(owner))}</h1>
+        <h1>${OWNER_EMOJI[plan.owner] || ''} ${esc(plan.name)}</h1>
         <span class="topbar-meta">${plan.progress} / ${total}</span>
       </header>
       <div class="progress-wrap"><div class="progress"><i style="width:${(plan.progress / total) * 100}%"></i></div></div>
@@ -565,12 +1114,10 @@ export async function renderReview(owner) {
   const contentEl = document.getElementById('card-content');
   const imagesEl = document.getElementById('card-images');
 
-  const urls = [];
   for (const imageId of knowledge.imageIds) {
     const record = await store.getImage(imageId);
     if (!record) continue;
     const url = objUrl(record.blob);
-    urls.push(url);
     const img = document.createElement('img');
     img.src = url;
     img.alt = '';
@@ -591,8 +1138,8 @@ export async function renderReview(owner) {
       document.querySelectorAll('[data-action]').forEach(b => { b.disabled = true; });
       try {
         await store.rate(knowledge, btn.dataset.action);
-        await store.advance(owner);
-        renderReview(owner);
+        await store.advance(plan.id);
+        renderReview(plan.id);
       } catch (error) {
         toast('操作失败：' + (error.message || error));
         document.querySelectorAll('[data-action]').forEach(b => { b.disabled = false; });
@@ -601,37 +1148,38 @@ export async function renderReview(owner) {
   });
 }
 
-function renderReviewEmpty(owner) {
+function renderReviewEmpty(plan) {
   setPage(`
     <div class="page">
       <header class="topbar">
         <a class="back" href="#/">←</a>
-        <h1>${esc(store.ownerName(owner))}</h1>
+        <h1>${esc(plan.name)}</h1>
       </header>
       <main class="content center-box">
         <div class="done-emoji">🧩</div>
-        <p class="done-title">还没有复习计划</p>
-        <p class="muted">先选一下范围，我来出题～</p>
-        <a class="btn btn-primary btn-block" href="#/restart/${owner}">🔄 去重新开始</a>
+        <p class="done-title">这张计划还没有内容</p>
+        <p class="muted">去加知识，或者重新选一遍范围～</p>
+        <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 重建范围</a>
+        <a class="btn btn-outline btn-block" href="#/new">➕ 加一条知识</a>
         <a class="btn btn-outline btn-block" href="#/">🏠 回首页</a>
       </main>
     </div>
   `);
 }
 
-function renderReviewDone(owner, total) {
+function renderReviewDone(plan, total) {
   setPage(`
     <div class="page">
       <header class="topbar">
         <a class="back" href="#/">←</a>
-        <h1>${esc(store.ownerName(owner))}</h1>
+        <h1>${esc(plan.name)}</h1>
       </header>
       <main class="content center-box">
         <div class="done-emoji">🎉</div>
         <p class="done-title">全部复习完啦！</p>
         <p class="done-sub">${total} / ${total} 张</p>
         <p class="muted small">太厉害了，给自己鼓个掌吧 👏</p>
-        <a class="btn btn-primary btn-block" href="#/restart/${owner}">🔄 再来一轮</a>
+        <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
         <a class="btn btn-outline btn-block" href="#/">🏠 回首页</a>
       </main>
     </div>
@@ -642,6 +1190,7 @@ function renderReviewDone(owner, total) {
 
 export async function renderBackup() {
   const lastExport = await store.lastExportAt();
+  const syncInfo = await sync.status();
   setPage(`
     <div class="page">
       <header class="topbar">
@@ -649,28 +1198,36 @@ export async function renderBackup() {
         <h1>备份与恢复</h1>
       </header>
       <main class="content form">
-        <p class="notice">💾 数据保存在这台手机上。清除浏览器数据会全部丢失，换手机前请先导出。</p>
+        <p class="notice">💾 数据先存在这台手机上，再同步到远端。清除浏览器数据会丢本机副本，重要节点仍建议导出一份文件。</p>
         <button class="btn btn-primary btn-block" id="btn-export" type="button">📤 导出备份文件</button>
         <button class="btn btn-outline btn-block" id="btn-import" type="button">📥 从备份文件恢复</button>
         <p class="muted small">上次导出：${lastExport ? esc(fmtTime(lastExport)) : '从未导出'}</p>
         <input type="file" id="backup-file" accept="application/json,.json" hidden>
+        <a class="btn btn-soft btn-block" href="#/sync">☁️ 远端同步 ${syncInfo.configured ? `（${esc(syncInfo.repo)}）` : '（未配置）'}</a>
       </main>
     </div>
   `);
 
   document.getElementById('btn-export').onclick = async () => {
-    const data = await store.exportData();
-    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const now = new Date();
-    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `review-backup-${stamp}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    toast('已导出备份文件');
-    renderBackup();
+    const btn = document.getElementById('btn-export');
+    btn.disabled = true;
+    try {
+      const data = await store.exportData();
+      const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `review-backup-${stamp}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('已导出备份文件');
+      renderBackup();
+    } catch (error) {
+      btn.disabled = false;
+      toast('导出失败：' + (error.message || error));
+    }
   };
 
   document.getElementById('btn-import').onclick = () => document.getElementById('backup-file').click();
@@ -688,7 +1245,7 @@ export async function renderBackup() {
     }
     const mode = await dialog({
       title: '恢复备份',
-      message: `共 ${data.knowledge ? data.knowledge.length : '?'} 条知识。「覆盖」会清空当前全部数据，「合并」只补本机没有的或更新的。`,
+      message: `共 ${data.knowledge ? data.knowledge.length : '?'} 条知识。「覆盖」会清空当前全部数据，「合并」两边都不丢。`,
       buttons: [
         { text: '取消', value: null },
         { text: '合并', value: 'merge' },
@@ -698,10 +1255,141 @@ export async function renderBackup() {
     if (!mode) return;
     try {
       const result = await store.importData(data, mode);
-      toast(`已导入 ${result.knowledge} 条知识`);
+      toast(`已导入 ${result.knowledge} 条知识 · ${result.images} 张图片`);
       location.hash = '#/';
     } catch (error) {
       toast('导入失败：' + (error.message || error));
+    }
+  };
+}
+
+// ---------- 远端同步 ----------
+
+export async function renderSync() {
+  const config = await sync.getConfig();
+  const status = await sync.status();
+  setPage(`
+    <div class="page">
+      <header class="topbar">
+        <a class="back" href="#/">←</a>
+        <h1>远端同步 ☁️</h1>
+      </header>
+      <main class="content form">
+        <p class="notice">数据放在 GitHub 私有仓库里，改完自动上传；另一台手机点「从远端全量同步」就能拿到最全的数据。</p>
+        <label class="field">
+          <span class="field-label">📦 私有仓库</span>
+          <input id="s-repo" type="text" autocomplete="off" placeholder="keita514/review-data" value="${esc(config ? config.repo : '')}">
+        </label>
+        <label class="field">
+          <span class="field-label">🌿 分支</span>
+          <input id="s-branch" type="text" autocomplete="off" placeholder="main" value="${esc(config ? config.branch : 'main')}">
+        </label>
+        <label class="field">
+          <span class="field-label">🔑 Access Token</span>
+          <input id="s-token" type="password" autocomplete="off" placeholder="github_pat_..." value="${esc(config ? config.token : '')}">
+          <span class="hint">fine-grained PAT，只给这个仓库的 Contents: Read and write。Token 只存在这台手机里。</span>
+        </label>
+        <div class="btn-row">
+          <button class="btn btn-outline" id="btn-test" type="button">🔌 测试连接</button>
+          <button class="btn btn-outline" id="btn-forget" type="button">🧹 清除配置</button>
+        </div>
+        <div class="sync-state" id="sync-state"></div>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="btn-pull" type="button">⬇️ 从远端全量同步</button>
+          <button class="btn btn-outline" id="btn-push" type="button">⬆️ 立即推送</button>
+        </div>
+        <p class="form-error" id="sync-error" hidden></p>
+      </main>
+    </div>
+  `);
+
+  const stateEl = document.getElementById('sync-state');
+  const errorEl = document.getElementById('sync-error');
+  const paintState = info => {
+    const rows = [
+      ['仓库', info.configured ? `${info.repo} · ${info.branch}` : '未配置'],
+      ['待上传', info.pending ? `${info.pending} 条改动` : '没有改动'],
+      ['图片待传', info.pendingImages ? `${info.pendingImages} 张` : '都传好了'],
+      ['最近同步', info.lastSyncAt ? fmtTime(info.lastSyncAt) : '还没同步过'],
+      ['上次失败', info.lastError || '无'],
+    ];
+    stateEl.innerHTML = rows.map(([key, value]) => `<div class="sync-row"><span>${esc(key)}</span><b>${esc(value)}</b></div>`).join('');
+  };
+  paintState(status);
+
+  const currentConfig = () => ({
+    repo: document.getElementById('s-repo').value,
+    branch: document.getElementById('s-branch').value,
+    token: document.getElementById('s-token').value,
+  });
+
+  document.getElementById('btn-test').onclick = async () => {
+    errorEl.hidden = true;
+    const btn = document.getElementById('btn-test');
+    btn.disabled = true;
+    btn.textContent = '连接中…';
+    try {
+      await sync.setConfig(currentConfig());
+      const result = await sync.testConnection();
+      toast(result.hasState ? '仓库可读写 ✓' : '仓库可读写 ✓（远端还是空的，推送后即创建）');
+      paintState(await sync.status());
+    } catch (error) {
+      errorEl.textContent = error.message || String(error);
+      errorEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔌 测试连接';
+    }
+  };
+
+  document.getElementById('btn-forget').onclick = async () => {
+    const ok = await confirmDialog({ title: '清除配置', message: '只清掉本机保存的仓库和 token，数据不会丢。', okText: '清除' });
+    if (!ok) return;
+    await sync.clearConfig();
+    toast('已清除');
+    renderSync();
+  };
+
+  document.getElementById('btn-push').onclick = async () => {
+    const btn = document.getElementById('btn-push');
+    btn.disabled = true;
+    btn.textContent = '上传中…';
+    errorEl.hidden = true;
+    try {
+      await sync.setConfig(currentConfig());
+      await sync.pushPending();
+      const info = await sync.status();
+      paintState(info);
+      if (info.pending || info.pendingImages) toast(`还剩 ${info.pending + info.pendingImages} 项没传上去`);
+      else toast('已全部上传 ✓');
+    } catch (error) {
+      errorEl.textContent = error.message || String(error);
+      errorEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '⬆️ 立即推送';
+    }
+  };
+
+  document.getElementById('btn-pull').onclick = async () => {
+    const btn = document.getElementById('btn-pull');
+    btn.disabled = true;
+    errorEl.hidden = true;
+    const say = text => { btn.textContent = text; };
+    try {
+      await sync.setConfig(currentConfig());
+      say('拉取中…');
+      const result = await sync.pullAll(progress => {
+        if (progress.phase === 'images') say(`图片 ${progress.done}/${progress.total}`);
+      });
+      paintState(await sync.status());
+      toast(result.firstUpload ? '远端原来是空的，已把本机数据传上去' : `新增 ${result.added || 0} · 更新 ${result.updated || 0} · 删除 ${result.removed || 0} · 图片 ${result.images || 0}`);
+    } catch (error) {
+      errorEl.textContent = error.message || String(error);
+      errorEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '⬇️ 从远端全量同步';
     }
   };
 }
@@ -731,21 +1419,6 @@ function openHandwriting() {
     const strokes = [];
     let current = null;
 
-    const resize = () => {
-      const width = canvas.clientWidth;
-      const height = canvas.clientHeight;
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, width, height);
-      ctx.lineWidth = 4;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = '#111827';
-      redraw();
-    };
-
     const redraw = () => {
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
@@ -763,6 +1436,18 @@ function openHandwriting() {
         for (let i = 1; i < stroke.length; i++) ctx.lineTo(stroke[i][0], stroke[i][1]);
         ctx.stroke();
       }
+    };
+
+    const resize = () => {
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      redraw();
     };
 
     const point = event => {

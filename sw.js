@@ -1,5 +1,5 @@
 // 静态资源离线缓存。改动任何前端文件后必须把 VERSION 加 1，否则手机还在用旧缓存
-const VERSION = 'review-v2';
+const VERSION = 'review-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,10 @@ const ASSETS = [
   './js/store.js',
   './js/db.js',
   './js/rules.js',
+  './js/model.js',
+  './js/merge.js',
+  './js/migrate.js',
+  './js/sync.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];

@@ -1,4 +1,6 @@
 // 熟练度状态机与计划队列生成：纯函数，不碰存储，便于手算核对
+import { ALL } from './model.js';
+
 export const DISCARDED = -1;
 export const MASTERED = 100;
 export const MAX_LEVEL = 10;
@@ -61,4 +63,49 @@ export function masteryLabel(mastery) {
   if (mastery === DISCARDED) return { text: '🙈 废弃', tone: 'discard' };
   if (mastery === MASTERED) return { text: '🏆 熟练', tone: 'mastered' };
   return { text: '⭐ ' + mastery, tone: 'due' };
+}
+
+// ---------- 二期：知识库 / 标签 / 多计划 ----------
+
+// 一条挂钩条目 = { kbId, tagId, type }，tagId 与 type 可为 '*'（全部）；kbId 恒为具体值。
+// 标签为 null（未分章节）时也要被 '*' 命中，故把 null 归一成 '' 比较。
+export function matchEntry(knowledge, entry) {
+  if (!entry || entry.kbId !== knowledge.kbId) return false;
+  const tagId = knowledge.tagId || '';
+  if (entry.tagId !== ALL && entry.tagId !== tagId) return false;
+  if (entry.type !== ALL && entry.type !== knowledge.type) return false;
+  return true;
+}
+
+export function matchScope(knowledge, scope) {
+  return (scope || []).some(entry => matchEntry(knowledge, entry));
+}
+
+// 计划绑定一个人；命中范围之外还要过该计划自己的熟练度范围，
+// 否则"只给废弃知识建的重建计划"会被新增知识污染
+export function matchPlan(knowledge, plan) {
+  return plan.owner === knowledge.owner
+    && matchScope(knowledge, plan.scope)
+    && matchRange(knowledge, plan.ranges);
+}
+
+export function plansFor(knowledge, plans) {
+  return plans.filter(plan => matchPlan(knowledge, plan));
+}
+
+// 插入到"该计划进度之后"的随机位；同 id 已在队列里就不再插（重叠条目会重复插入）
+export function queueInsert(queue, progress, id, random = Math.random) {
+  if (queue.includes(id)) return null;
+  const next = queue.slice();
+  next.splice(insertIndex(progress, next.length, random), 0, id);
+  return next;
+}
+
+// 移除并返回新进度：被删项在进度之前时进度前移一位，且不超过新队列长度
+export function queueRemove(queue, progress, id) {
+  const index = queue.indexOf(id);
+  if (index === -1) return null;
+  const next = queue.slice();
+  next.splice(index, 1);
+  return { queue: next, progress: Math.max(0, Math.min(progress - (index < progress ? 1 : 0), next.length)) };
 }
