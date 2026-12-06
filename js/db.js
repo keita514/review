@@ -150,6 +150,41 @@ export async function write(puts = [], deletes = []) {
   await settle(tx);
 }
 
+export async function update(names, transform) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(names, 'readwrite');
+    const rows = {};
+    let remaining = names.length;
+    let result;
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+    for (const name of names) {
+      const request = tx.objectStore(name).getAll();
+      request.onsuccess = () => {
+        rows[name] = request.result;
+        if (--remaining) return;
+        try {
+          const change = transform(rows);
+          for (const [storeName, values] of change.puts || []) {
+            const store = tx.objectStore(storeName);
+            for (const value of values) store.put(value);
+          }
+          for (const [storeName, keys] of change.deletes || []) {
+            const store = tx.objectStore(storeName);
+            for (const key of keys) store.delete(key);
+          }
+          result = change.result;
+        } catch (error) {
+          reject(error);
+          tx.abort();
+        }
+      };
+    }
+  });
+}
+
 export async function metaGet(key, fallback = null) {
   const row = await get('meta', key);
   return row ? row.value : fallback;

@@ -35,6 +35,7 @@ html, body {
   color: var(--fg);
   font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 body {
@@ -49,9 +50,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
   min-height: 100vh;
+  min-height: 100dvh;
   max-width: 560px;
   margin: 0 auto;
 }
+.page.review { height: 100vh; height: 100dvh; min-height: 0; }
+.page.review > .topbar,
+.page.review > .progress-wrap,
+.page.review > .actions { flex-shrink: 0; }
+.page.review > .actions { position: static; }
 
 /* 顶栏 */
 .topbar {
@@ -68,12 +75,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .topbar h1 {
   flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 22px;
   font-weight: 900;
   letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .topbar-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 4px 12px;
   border-radius: 999px;
   background: #fff;
@@ -83,6 +96,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: var(--muted);
 }
 .back {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -99,7 +113,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .back:active { transform: translateY(3px); box-shadow: none; }
 
-.content { flex: 1; padding: 6px 16px 20px; }
+.content { flex: 1; min-width: 0; padding: 6px 16px 20px; }
+.content.home { flex: none; }
 
 /* 按钮 */
 .btn {
@@ -358,7 +373,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: linear-gradient(90deg, var(--gold), var(--brand));
   transition: width 0.2s ease;
 }
-.review-body { display: flex; flex-direction: column; justify-content: center; padding-top: 6px; }
+.review-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow-y: auto; padding-top: 6px; }
+.review-body > * { flex-shrink: 0; min-width: 0; }
+.review-body > :first-child { margin-top: auto; }
+.review-body > :last-child { margin-bottom: auto; }
 .card-wrap {
   padding: 22px 18px 20px;
   border-radius: 28px;
@@ -406,7 +424,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: rgba(255, 246, 232, 0.97);
   box-shadow: 0 -6px 16px rgba(214, 167, 116, 0.18);
 }
-.actions .btn { height: 66px; border-radius: 20px; padding: 0 10px; white-space: nowrap; }
+.actions .btn { min-width: 0; height: 66px; border-radius: 20px; padding: 0 10px; white-space: nowrap; }
 .act-know {
   flex: 1.3;
   background: linear-gradient(180deg, #4cd48a, var(--ok));

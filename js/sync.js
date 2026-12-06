@@ -196,38 +196,55 @@ function localIndex(local) {
   return byId;
 }
 
-// remoteIndex 传 null 表示"远端已包含 merged 的全部内容"（推送成功后用）；
-// 否则只把远端确实已有的那份标记为已同步，本机独有/本机更新的记录留脏，等下一次推送。
-async function applyToLocal(merged, at, local, remoteIndex) {
-  const puts = [];
-  const deletes = [];
-  for (const name of ENTITIES) {
-    const index = localIndex(local)[name];
-    const remote = remoteIndex ? remoteIndex[name] : null;
-    const rows = merged[name].map(row => {
-      if (!remote) return { ...row, syncedAt: at };
-      const seen = remote.get(row.id);
-      const already = seen && seen >= (row.updatedAt || 0);
-      return { ...row, syncedAt: already ? at : (index.get(row.id) || {}).syncedAt || 0 };
-    });
-    puts.push([name, rows]);
-    const keep = new Set(rows.map(row => row.id));
-    const gone = local[name].filter(row => !keep.has(row.id)).map(row => row.id);
-    if (gone.length) deletes.push([name, gone]);
-  }
-  const remoteDeletes = remoteIndex ? remoteIndex.deletes : null;
-  const tombs = Object.values(merged.deletes).map(tomb => ({
-    ...tomb,
-    syncedAt: remoteDeletes ? (remoteDeletes.has(tomb.key) ? at : 0) : at,
-  }));
-  puts.push(['deletes', tombs]);
-  await db.write(puts, deletes);
+function businessVersion(row) {
+  return JSON.stringify(row, (key, value) => {
+    if (key === 'syncedAt') return undefined;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return Object.fromEntries(Object.keys(value).sort().map(name => [name, value[name]]));
+    }
+    return value;
+  });
 }
 
-function remoteIndexOf(bundle) {
-  const index = { deletes: new Set(Object.keys(bundle.deletes)) };
-  for (const name of ENTITIES) index[name] = new Map(bundle[name].map(row => [row.id, row.updatedAt || 0]));
-  return index;
+async function applyToLocal(merged, at, local, remote = merged) {
+  const before = localIndex(local);
+  const seen = localIndex(remote);
+  return db.update([...ENTITIES, 'deletes'], rows => {
+    const current = { ...rows, deletes: Object.fromEntries(rows.deletes.map(row => [row.key, row])) };
+    const live = localIndex(current);
+    const incoming = { ...merged };
+    for (const name of ENTITIES) {
+      incoming[name] = merged[name].map(row => {
+        const latest = live[name].get(row.id);
+        // 同毫秒的新操作仍须胜过请求前快照，未改的记录则接受远端队列修复。
+        if (latest && businessVersion(latest) !== businessVersion(before[name].get(row.id))
+          && (latest.updatedAt || 0) >= (row.updatedAt || 0)) return latest;
+        return row;
+      });
+    }
+    const reconciled = mergeBundles(incoming, current);
+    const puts = [];
+    const deletes = [];
+    for (const name of ENTITIES) {
+      reconciled[name] = reconciled[name].map(row => ({
+        ...row,
+        syncedAt: businessVersion(row) === businessVersion(seen[name].get(row.id))
+          ? Math.max(at, row.updatedAt || 0) : 0,
+      }));
+      puts.push([name, reconciled[name]]);
+      const keep = new Set(reconciled[name].map(row => row.id));
+      const gone = current[name].filter(row => !keep.has(row.id)).map(row => row.id);
+      if (gone.length) deletes.push([name, gone]);
+    }
+    const tombs = Object.values(reconciled.deletes).map(tomb => ({
+      ...tomb,
+      syncedAt: businessVersion(tomb) === businessVersion(remote.deletes[tomb.key])
+        ? Math.max(at, tomb.deletedAt || 0) : 0,
+    }));
+    reconciled.deletes = Object.fromEntries(tombs.map(tomb => [tomb.key, tomb]));
+    puts.push(['deletes', tombs]);
+    return { puts, deletes, result: reconciled };
+  });
 }
 
 function diff(local, merged) {
@@ -328,7 +345,7 @@ async function runPush(onProgress) {
     const at = Date.now();
     const result = await writeRemoteState(exists ? sha : '', merged, at, `同步 ${new Date(at).toLocaleString('zh-CN')}`);
     if (result.conflict) continue;
-    await applyToLocal(merged, at, local, null);
+    await applyToLocal(merged, at, local);
     const state = (await db.metaGet('syncState', null)) || {};
     await db.metaSet('syncState', { ...state, lastSyncAt: at, lastError: '' });
     return { pushed: dirtyCount, images: uploaded, ...diff(local, merged) };
@@ -391,12 +408,12 @@ async function runPull(onProgress) {
   }
   const merged = mergeBundles(local, remote);
   const at = Date.now();
-  await applyToLocal(merged, at, local, remoteIndexOf(remote));
-  const summary = diff(local, merged);
+  const applied = await applyToLocal(merged, at, local, remote);
+  const summary = diff(local, applied);
 
   const referenced = new Set();
-  for (const knowledge of merged.knowledge) (knowledge.imageIds || []).forEach(id => referenced.add(id));
-  const tombstoned = new Set(Object.keys(merged.deletes).filter(key => key.startsWith('i:')).map(key => key.slice(2)));
+  for (const knowledge of applied.knowledge) (knowledge.imageIds || []).forEach(id => referenced.add(id));
+  const tombstoned = new Set(Object.keys(applied.deletes).filter(key => key.startsWith('i:')).map(key => key.slice(2)));
   const have = new Set((await db.getAll('images')).map(row => row.id));
   const remoteIds = await listRemoteImageIds();
   const missing = [...remoteIds].filter(id => referenced.has(id) && !have.has(id) && !tombstoned.has(id));
