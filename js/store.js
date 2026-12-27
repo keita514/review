@@ -2,7 +2,7 @@
 // 二期模型：人 → 知识库 → 标签(章节) → 知识；计划用「人+知识库+标签+类型」条目挂钩，进度属于计划
 import * as db from './db.js';
 import {
-  applyAction, matchPlan, matchRange, matchScope, planQueue, queueInsert, queueRemove,
+  applyAction, matchPlan, matchRange, matchScope, planQueue, queueInsert, queueRemove, withPlanQueue,
 } from './rules.js';
 import { mergeBundles, repairPlans } from './merge.js';
 import { DEFAULT_RANGES } from './model.js';
@@ -198,11 +198,12 @@ function rehangAll(knowledgeRows, plans, at) {
   for (const knowledge of knowledgeRows) {
     for (const plan of state) {
       if (plan.owner !== knowledge.owner) continue;
-      const inQueue = plan.queue.includes(knowledge.id);
-      const should = matchPlan(knowledge, plan);
+      const index = plan.queue.indexOf(knowledge.id);
+      const inQueue = index >= 0;
+      const should = (plan.batch && inQueue && index < plan.progress) || matchPlan(knowledge, plan);
       if (should === inQueue) continue;
       if (should) {
-        const queue = queueInsert(plan.queue, plan.progress, knowledge.id);
+        const queue = queueInsert(plan.queue, plan.progress + (plan.batch?.items.length || 0), knowledge.id);
         if (!queue) continue;
         plan.queue = queue;
       } else {
@@ -216,7 +217,7 @@ function rehangAll(knowledgeRows, plans, at) {
   }
   const rows = state.filter(plan => plan._changed);
   rows.forEach(plan => delete plan._changed);
-  return rows.map(plan => ({ ...plan, updatedAt: at }));
+  return rows.map(plan => ({ ...plan, updatedAt: nextPlanTime(plan, at) }));
 }
 
 export async function addKnowledge({ owner, kbId, tagId, type, name, text, imageIds }) {
@@ -304,7 +305,7 @@ function removeFromPlans(plans, ids, at) {
       progress = result.progress;
       changed = true;
     }
-    if (changed) rows.push({ ...plan, queue, progress, updatedAt: at });
+    if (changed) rows.push({ ...withPlanQueue(plan, queue, progress), updatedAt: nextPlanTime(plan, at) });
   }
   return rows;
 }
@@ -351,6 +352,58 @@ export async function addPlan({ owner, name, scope, ranges }) {
   return plan;
 }
 
+function nextPlanTime(plan, at = now()) {
+  return Math.max(at, (plan.updatedAt || 0) + 1);
+}
+
+function makeBatch(queue, progress, size) {
+  const items = queue.slice(progress, progress + size);
+  return items.length ? { size, items, progress: 0 } : null;
+}
+
+export async function updateReview(planId, expectedAt, command, { size, id, action } = {}) {
+  if (command === 'start' && (!Number.isSafeInteger(size) || size < 1)) {
+    throw new Error('每批数量必须是正整数');
+  }
+  const saved = await db.update(['plans', 'knowledge'], ({ plans, knowledge }) => {
+    const current = plans.find(row => row.id === planId);
+    if (!current || current.updatedAt !== expectedAt) return {};
+    const byId = new Map(knowledge.filter(row => row.owner === current.owner).map(row => [row.id, row]));
+    const dead = current.queue.filter(key => !byId.has(key));
+    const next = removeFromPlans([current], dead, now())[0]
+      || withPlanQueue(current, current.queue, current.progress);
+    const batch = next.batch;
+    let scored;
+    if (command === 'start') {
+      if (batch || next.progress >= next.queue.length) return {};
+      next.batch = makeBatch(next.queue, next.progress, size);
+    } else if (command === 'rate') {
+      const currentId = batch ? batch.items[batch.progress] : next.queue[next.progress];
+      const item = byId.get(id);
+      if (currentId !== id || !item) return {};
+      const at = Math.max(now(), (item.updatedAt || 0) + 1);
+      scored = { ...item, mastery: applyAction(item.mastery, action, item.createdAt, at), updatedAt: at };
+      if (batch) next.batch = { ...batch, progress: batch.progress + 1 };
+      else next.progress += 1;
+    } else {
+      if (!batch || batch.progress < batch.items.length) return {};
+      if (command === 'repeat') {
+        if (!batch.items.length) return {};
+        next.batch = { ...batch, progress: 0 };
+      } else if (command === 'next') {
+        next.progress += batch.items.length;
+        next.batch = makeBatch(next.queue, next.progress, batch.size);
+      } else return {};
+    }
+    next.updatedAt = nextPlanTime(current);
+    const puts = [['plans', [next]]];
+    if (scored) puts.push(['knowledge', [scored]]);
+    return { puts, result: next };
+  });
+  if (saved) touch();
+  return saved;
+}
+
 // 改挂钩条件：保留已复习段与原顺序，剔除不再命中，新命中的插到进度之后
 export async function updatePlan(planId, { name, scope, ranges }) {
   const plan = await db.get('plans', planId);
@@ -361,9 +414,7 @@ export async function updatePlan(planId, { name, scope, ranges }) {
     name: name.trim() || plan.name,
     scope: scope.map(entry => ({ ...entry })),
     ranges: { ...(ranges || plan.ranges || DEFAULT_RANGES) },
-    queue: plan.queue,
-    progress: plan.progress,
-    updatedAt: at,
+    updatedAt: nextPlanTime(plan, at),
   };
   const knowledge = await knowledgeOfOwner(plan.owner);
   const repaired = repairPlans([next], knowledge)[0];
@@ -390,20 +441,11 @@ export async function rebuildPlan(planId, ranges) {
   const list = (await knowledgeOfOwner(plan.owner)).filter(k => matchScope(k, plan.scope));
   const queue = planQueue(list, ranges);
   if (!queue.length) return { plan: null, count: 0 };
-  const next = { ...plan, queue, progress: 0, ranges: { ...ranges }, updatedAt: now() };
+  const next = { ...plan, queue, progress: 0, ranges: { ...ranges }, updatedAt: nextPlanTime(plan) };
+  delete next.batch;
   await db.put('plans', next);
   touch();
   return { plan: next, count: queue.length };
-}
-
-export async function advance(planId) {
-  const plan = await db.get('plans', planId);
-  if (!plan) return null;
-  plan.progress = Math.min(plan.progress + 1, plan.queue.length);
-  plan.updatedAt = now();
-  await db.put('plans', plan);
-  touch();
-  return plan;
 }
 
 export async function cleanPlan(planId) {

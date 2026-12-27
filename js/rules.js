@@ -81,12 +81,25 @@ export function matchScope(knowledge, scope) {
   return (scope || []).some(entry => matchEntry(knowledge, entry));
 }
 
-// 计划绑定一个人；命中范围之外还要过该计划自己的熟练度范围，
-// 否则"只给废弃知识建的重建计划"会被新增知识污染
 export function matchPlan(knowledge, plan) {
-  return plan.owner === knowledge.owner
-    && matchScope(knowledge, plan.scope)
-    && matchRange(knowledge, plan.ranges);
+  if (plan.owner !== knowledge.owner) return false;
+  return plan.batch?.items.includes(knowledge.id)
+    || (matchScope(knowledge, plan.scope) && matchRange(knowledge, plan.ranges));
+}
+
+export function withPlanQueue(plan, queue, progress) {
+  const { batch } = plan;
+  if (!batch) return { ...plan, queue, progress };
+  const remaining = new Set(queue.slice(progress));
+  const items = batch.items.filter(id => remaining.has(id));
+  const reviewed = batch.items.slice(0, batch.progress);
+  const batchProgress = reviewed.filter(id => remaining.has(id)).length;
+  if (!items.every((id, index) => queue[progress + index] === id)) {
+    // 同步或旧设备插入的卡片不能挤进已经开始的批次。
+    const active = new Set(items);
+    queue = queue.slice(0, progress).concat(items, queue.slice(progress).filter(id => !active.has(id)));
+  }
+  return { ...plan, queue, progress, batch: { ...batch, items, progress: batchProgress } };
 }
 
 export function plansFor(knowledge, plans) {

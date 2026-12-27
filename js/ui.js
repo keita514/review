@@ -86,13 +86,13 @@ function actionSheet(title, actions) {
   });
 }
 
-function promptDialog({ title, message = '', value = '', placeholder = '' }) {
+function promptDialog({ title, message = '', value = '', placeholder = '', inputMode = 'text' }) {
   return new Promise(resolve => {
     modalEl.innerHTML = `
       <div class="modal-card">
         <div class="modal-title">${esc(title)}</div>
         ${message ? `<div class="modal-msg">${esc(message)}</div>` : ''}
-        <input class="prompt-input" id="prompt-input" type="text" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(value)}">
+        <input class="prompt-input" id="prompt-input" type="text" inputmode="${esc(inputMode)}" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(value)}">
         <div class="modal-actions">
           <button class="btn btn-outline" data-act="cancel" type="button">取消</button>
           <button class="btn btn-primary" data-act="ok" type="button">确定</button>
@@ -177,6 +177,7 @@ function planCardHtml(plan, tagsById, kbsById) {
 }
 
 function scopeSummary(plan, kbsById, tagsById) {
+  if (plan.batch) return `分批练 · 本批 ${plan.batch.progress}/${plan.batch.items.length} 张`;
   if (!(plan.scope || []).length) return '还没设置范围';
   const parts = plan.scope.map(entry => {
     const kb = kbsById.get(entry.kbId);
@@ -837,17 +838,14 @@ export async function renderPlanEdit(planId, owner) {
   };
 
   setPage(`
-    <div class="page">
+    <div class="page plan-edit">
       <header class="topbar">
         <a class="back" href="#/">←</a>
         <h1>${planId ? '编辑计划' : '新建计划'}</h1>
         ${planId ? `<button class="icon-btn" id="btn-del-plan" type="button" aria-label="删除计划">🗑️</button>` : ''}
       </header>
       <main class="content form">
-        <div class="field">
-          <span class="field-label">👧 归属</span>
-          <div class="owner-static">${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
-        </div>
+        <div class="owner-static"><span class="field-label">归属</span>${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
         <label class="field">
           <span class="field-label">📛 计划名 *</span>
           <input id="p-name" type="text" autocomplete="off" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
@@ -917,7 +915,6 @@ export async function renderPlanEdit(planId, owner) {
     });
   };
   paintEntries();
-
   document.getElementById('btn-add-entry').onclick = () => {
     if (!kbs.length) return;
     planForm.entries.push({ kbId: kbs[0].id, tagId: ALL, type: ALL });
@@ -1056,42 +1053,76 @@ export async function renderRestart(planId) {
 
 // ---------- 复习 ----------
 
+function bindReviewActions(plan, route, knowledge) {
+  const buttons = [...document.querySelectorAll('[data-review]')];
+  for (const button of buttons) {
+    button.onclick = async () => {
+      const command = button.dataset.review;
+      buttons.forEach(btn => { btn.disabled = true; });
+      try {
+        if (command === 'start') {
+          const value = await promptDialog({ title: '每批练几个？', value: '10', inputMode: 'numeric' });
+          if (!value || location.hash !== route) return;
+          const size = Number(value);
+          if (!/^\d+$/.test(value) || !Number.isSafeInteger(size) || size < 1) {
+            toast('每批数量请输入正整数');
+            return;
+          }
+          await store.updateReview(plan.id, plan.updatedAt, 'start', { size });
+        } else {
+          await store.updateReview(plan.id, plan.updatedAt, command, { id: knowledge?.id, action: button.dataset.action });
+        }
+        if (location.hash === route) await renderReview(plan.id);
+      } catch (error) {
+        if (location.hash === route) toast('操作失败：' + (error.message || error));
+      } finally {
+        buttons.forEach(btn => { btn.disabled = false; });
+      }
+    };
+  }
+}
+
 export async function renderReview(planId) {
   // 每翻一张都会重建图片 URL，这里先回收上一张的，避免长会话内存增长
   resetPageState();
+  const route = location.hash;
   const plan = await store.cleanPlan(planId);
+  if (location.hash !== route) return;
   if (!plan) {
     toast('计划不存在');
     location.hash = '#/';
     return;
   }
+  const { batch, progress } = plan;
   const total = plan.queue.length;
+  if (batch && batch.progress >= batch.items.length) return renderBatchDone(plan, route);
   if (!total) return renderReviewEmpty(plan);
-  if (plan.progress >= total) return renderReviewDone(plan, total);
+  if (progress >= total) return renderReviewDone(plan);
 
-  const knowledge = await store.getKnowledge(plan.queue[plan.progress]);
-  if (!knowledge) {
-    await store.advance(plan.id);
-    return renderReview(plan.id);
-  }
+  const knowledge = await store.getKnowledge(batch ? batch.items[batch.progress] : plan.queue[progress]);
+  if (location.hash !== route) return;
+  if (!knowledge) return renderReview(plan.id);
 
   let expanded = false;
   const label = masteryLabel(knowledge.mastery);
   const actions = isDue(knowledge.mastery)
-    ? `<button class="btn act-unknown" data-action="unknown" type="button">❌ 不会</button>
-       <button class="btn act-know" data-action="know" type="button">✅ 会</button>
-       <button class="btn act-text" data-action="discard" type="button">废弃</button>`
-    : `<button class="btn act-know" data-action="know" type="button">✅ 会</button>
-       <button class="btn act-text" data-action="relearn" type="button">重新复习</button>`;
+    ? `<button class="btn act-unknown" data-review="rate" data-action="unknown" type="button">❌ 不会</button>
+       <button class="btn act-know" data-review="rate" data-action="know" type="button">✅ 会</button>
+       <button class="btn act-text" data-review="rate" data-action="discard" type="button">废弃</button>`
+    : `<button class="btn act-know" data-review="rate" data-action="know" type="button">✅ 会</button>
+       <button class="btn act-text" data-review="rate" data-action="relearn" type="button">重新复习</button>`;
 
   setPage(`
     <div class="page review owner-${plan.owner}">
       <header class="topbar">
-        <a class="back" href="#/">←</a>
+        <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${OWNER_EMOJI[plan.owner] || ''} ${esc(plan.name)}</h1>
-        <span class="topbar-meta">${plan.progress} / ${total}</span>
+        <span class="topbar-meta">${progress} / ${total}</span>
       </header>
-      <div class="progress-wrap"><div class="progress"><i style="width:${(plan.progress / total) * 100}%"></i></div></div>
+      <div class="progress-wrap"><div class="progress"><i style="width:${(progress / total) * 100}%"></i></div></div>
+      <div class="batch-strip">${batch
+        ? `<span class="batch-progress">本批已练 ${batch.progress} / ${batch.items.length} 张</span>`
+        : '<button class="btn btn-mini" data-review="start" type="button">分批练</button>'}</div>
       <main class="content review-body">
         <div class="card-wrap">
           <div class="buddy">${TYPE_EMOJI[knowledge.type] || '📚'}</div>
@@ -1116,6 +1147,7 @@ export async function renderReview(planId) {
 
   for (const imageId of knowledge.imageIds) {
     const record = await store.getImage(imageId);
+    if (location.hash !== route || !nameEl.isConnected) return;
     if (!record) continue;
     const url = objUrl(record.blob);
     const img = document.createElement('img');
@@ -1133,56 +1165,56 @@ export async function renderReview(planId) {
   };
   nameEl.onclick = toggle;
 
-  document.querySelectorAll('[data-action]').forEach(btn => {
-    btn.onclick = async () => {
-      document.querySelectorAll('[data-action]').forEach(b => { b.disabled = true; });
-      try {
-        await store.rate(knowledge, btn.dataset.action);
-        await store.advance(plan.id);
-        renderReview(plan.id);
-      } catch (error) {
-        toast('操作失败：' + (error.message || error));
-        document.querySelectorAll('[data-action]').forEach(b => { b.disabled = false; });
-      }
-    };
-  });
+  bindReviewActions(plan, route, knowledge);
 }
 
-function renderReviewEmpty(plan) {
+function renderReviewResult(plan, content) {
   setPage(`
-    <div class="page">
+    <div class="page review-result">
       <header class="topbar">
-        <a class="back" href="#/">←</a>
+        <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${esc(plan.name)}</h1>
       </header>
       <main class="content center-box">
-        <div class="done-emoji">🧩</div>
-        <p class="done-title">这张计划还没有内容</p>
-        <p class="muted">去加知识，或者重新选一遍范围～</p>
-        <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 重建范围</a>
-        <a class="btn btn-outline btn-block" href="#/new">➕ 加一条知识</a>
+        ${content}
         <a class="btn btn-outline btn-block" href="#/">🏠 回首页</a>
       </main>
     </div>
   `);
 }
 
-function renderReviewDone(plan, total) {
-  setPage(`
-    <div class="page">
-      <header class="topbar">
-        <a class="back" href="#/">←</a>
-        <h1>${esc(plan.name)}</h1>
-      </header>
-      <main class="content center-box">
-        <div class="done-emoji">🎉</div>
-        <p class="done-title">全部复习完啦！</p>
-        <p class="done-sub">${total} / ${total} 张</p>
-        <p class="muted small">太厉害了，给自己鼓个掌吧 👏</p>
-        <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
-        <a class="btn btn-outline btn-block" href="#/">🏠 回首页</a>
-      </main>
-    </div>
+function renderBatchDone(plan, route) {
+  const count = plan.batch.items.length;
+  const total = plan.queue.length;
+  const hasNext = plan.progress + count < total;
+  renderReviewResult(plan, `
+    <p class="done-title">${count ? '这一批练完啦！' : '这一批已没有卡片'}</p>
+    <p class="done-sub">计划已确认 ${plan.progress} / ${total} 张</p>
+    ${count ? `<p class="muted">本批 ${count} 张。可以按原顺序再练一遍。</p>
+      <button class="btn btn-outline btn-block" data-review="repeat" type="button">再练这批</button>` : ''}
+    <button class="btn btn-primary btn-block" data-review="next" type="button">${hasNext ? '下一批' : '完成计划'}</button>
+  `);
+  bindReviewActions(plan, route);
+}
+
+function renderReviewEmpty(plan) {
+  renderReviewResult(plan, `
+    <div class="done-emoji">🧩</div>
+    <p class="done-title">这份计划还没有内容</p>
+    <p class="muted">去加知识，或者重新选一遍范围～</p>
+    <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 重建范围</a>
+    <a class="btn btn-outline btn-block" href="#/new">➕ 加一条知识</a>
+  `);
+}
+
+function renderReviewDone(plan) {
+  const total = plan.queue.length;
+  renderReviewResult(plan, `
+    <div class="done-emoji">🎉</div>
+    <p class="done-title">全部复习完啦！</p>
+    <p class="done-sub">${total} / ${total} 张</p>
+    <p class="muted small">太厉害了，给自己鼓个掌吧 👏</p>
+    <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
   `);
 }
 

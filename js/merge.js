@@ -1,6 +1,6 @@
 // 两个数据包的并集合并：远端同步与"导入合并"共用同一套规则，避免两份实现慢慢分叉。
 // 规则：同 id 比 updatedAt 新者胜；墓碑 deletedAt ≥ 记录 updatedAt 时两边都视为已删除。
-import { matchPlan, queueInsert, queueRemove } from './rules.js';
+import { matchPlan, queueInsert, queueRemove, withPlanQueue } from './rules.js';
 
 const ENTITIES = [
   { name: 'knowledge', prefix: 'k' },
@@ -35,8 +35,7 @@ function mergeList(baseList, incomingList, deletes, prefix) {
   return [...out.values()];
 }
 
-// 合并后的队列修复：清掉已删除/不再命中的知识（进度相应前移），再把命中的补到进度之后。
-// 遍历原队列快照、每次按当前队列重算下标，重复 id 也会被顺带去重。
+// 分批期间保留已确认的存活项，避免熟练度变化让同步退回整份计划的进度。
 export function repairPlans(plans, knowledge) {
   const byId = new Map(knowledge.map(k => [k.id, k]));
   return plans.map(plan => {
@@ -45,9 +44,10 @@ export function repairPlans(plans, knowledge) {
     let progress = plan.progress || 0;
     let changed = false;
 
-    for (const id of snapshot) {
+    for (const [index, id] of snapshot.entries()) {
       const item = byId.get(id);
-      if (item && matchPlan(item, plan)) continue;
+      const confirmed = plan.batch && index < plan.progress && item?.owner === plan.owner;
+      if (confirmed || (item && matchPlan(item, plan))) continue;
       const result = queueRemove(queue, progress, id);
       if (!result) continue;
       queue = result.queue;
@@ -55,16 +55,18 @@ export function repairPlans(plans, knowledge) {
       changed = true;
     }
 
+    const repaired = withPlanQueue(plan, queue, Math.min(progress, queue.length));
+    queue = repaired.queue;
+    const insertAt = repaired.progress + (repaired.batch?.items.length || 0);
     for (const item of knowledge) {
-      if (item.owner !== plan.owner || !matchPlan(item, plan) || queue.includes(item.id)) continue;
-      const next = queueInsert(queue, progress, item.id);
+      if (!matchPlan(item, repaired) || queue.includes(item.id)) continue;
+      const next = queueInsert(queue, insertAt, item.id);
       if (!next) continue;
       queue = next;
       changed = true;
     }
 
-    if (!changed) return plan;
-    return { ...plan, queue, progress: Math.min(progress, queue.length) };
+    return changed || plan.batch ? { ...repaired, queue } : plan;
   });
 }
 
