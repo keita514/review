@@ -838,36 +838,38 @@ export async function renderPlanEdit(planId, owner) {
   };
 
   setPage(`
-    <div class="page plan-edit">
+    <div class="page screen-page plan-edit">
       <header class="topbar">
         <a class="back" href="#/">←</a>
         <h1>${planId ? '编辑计划' : '新建计划'}</h1>
         ${planId ? `<button class="icon-btn" id="btn-del-plan" type="button" aria-label="删除计划">🗑️</button>` : ''}
       </header>
-      <main class="content form">
-        <div class="owner-static"><span class="field-label">归属</span>${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
-        <label class="field">
-          <span class="field-label">📛 计划名 *</span>
-          <input id="p-name" type="text" autocomplete="off" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
-        </label>
-        <div class="field">
-          <span class="field-label">🎯 包含哪些知识（任一条命中就算）</span>
-          <div id="entries"></div>
-          <button class="btn btn-mini btn-inline" id="btn-add-entry" type="button" ${kbs.length ? '' : 'disabled'}>＋ 再加一条范围</button>
-          ${kbs.length ? '' : '<span class="hint">这个还没有知识库，先去「📚 知识库 · 章节」建一个</span>'}
-        </div>
-        <div class="field">
-          <span class="field-label">🔥 熟练度范围</span>
-          <div class="check-list" id="ranges">
-            ${[['due', '⭐ 需复习（0–10）'], ['mastered', '🏆 熟练（100）'], ['discarded', '🙈 废弃（-1）']]
-              .map(([key, label]) => `
-                <label class="check-row">
-                  <input type="checkbox" data-range="${key}" ${planForm.ranges[key] ? 'checked' : ''}>
-                  <span>${label}</span>
-                </label>`).join('')}
+      <main class="content screen-content">
+        <div class="form screen-inner">
+          <div class="owner-static"><span class="field-label">归属</span>${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
+          <label class="field">
+            <span class="field-label">📛 计划名 *</span>
+            <input id="p-name" type="text" autocomplete="off" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
+          </label>
+          <div class="field">
+            <span class="field-label">🎯 包含哪些知识（任一条命中就算）</span>
+            <div id="entries"></div>
+            <button class="btn btn-mini btn-inline" id="btn-add-entry" type="button" ${kbs.length ? '' : 'disabled'}>＋ 再加一条范围</button>
+            ${kbs.length ? '' : '<span class="hint">这个还没有知识库，先去「📚 知识库 · 章节」建一个</span>'}
           </div>
+          <div class="field">
+            <span class="field-label">🔥 熟练度范围</span>
+            <div class="check-list" id="ranges">
+              ${[['due', '⭐ 需复习（0–10）'], ['mastered', '🏆 熟练（100）'], ['discarded', '🙈 废弃（-1）']]
+                .map(([key, label]) => `
+                  <label class="check-row">
+                    <input type="checkbox" data-range="${key}" ${planForm.ranges[key] ? 'checked' : ''}>
+                    <span>${label}</span>
+                  </label>`).join('')}
+            </div>
+          </div>
+          <p class="form-error" id="plan-error" role="alert" hidden></p>
         </div>
-        <p class="form-error" id="plan-error" hidden></p>
       </main>
       <div class="bottombar">
         <button class="btn btn-primary btn-block" id="btn-save-plan" type="button">${planId ? '✔️ 保存计划' : '✔️ 创建计划'}</button>
@@ -937,22 +939,15 @@ export async function renderPlanEdit(planId, owner) {
   document.getElementById('btn-save-plan').onclick = async () => {
     const errorEl = document.getElementById('plan-error');
     const btn = document.getElementById('btn-save-plan');
+    const showError = message => {
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+      errorEl.scrollIntoView({ block: 'nearest' });
+    };
     const name = document.getElementById('p-name').value.trim();
-    if (!name) {
-      errorEl.textContent = '给计划起个名字吧';
-      errorEl.hidden = false;
-      return;
-    }
-    if (!planForm.entries.length) {
-      errorEl.textContent = '至少选一条范围';
-      errorEl.hidden = false;
-      return;
-    }
-    if (!Object.values(planForm.ranges).some(Boolean)) {
-      errorEl.textContent = '熟练度范围至少勾一个';
-      errorEl.hidden = false;
-      return;
-    }
+    if (!name) return showError('给计划起个名字吧');
+    if (!planForm.entries.length) return showError('至少选一条范围');
+    if (!Object.values(planForm.ranges).some(Boolean)) return showError('熟练度范围至少勾一个');
     errorEl.hidden = true;
     btn.disabled = true;
     try {
@@ -965,8 +960,7 @@ export async function renderPlanEdit(planId, owner) {
       }
       location.hash = '#/';
     } catch (error) {
-      errorEl.textContent = '保存失败：' + (error.message || error);
-      errorEl.hidden = false;
+      showError('保存失败：' + (error.message || error));
       btn.disabled = false;
     }
   };
@@ -1113,7 +1107,7 @@ export async function renderReview(planId) {
        <button class="btn act-text" data-review="rate" data-action="relearn" type="button">重新复习</button>`;
 
   setPage(`
-    <div class="page review owner-${plan.owner}">
+    <div class="page screen-page review owner-${plan.owner}">
       <header class="topbar">
         <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${OWNER_EMOJI[plan.owner] || ''} ${esc(plan.name)}</h1>
@@ -1123,18 +1117,20 @@ export async function renderReview(planId) {
       <div class="batch-strip">${batch
         ? `<span class="batch-progress">本批已练 ${batch.progress} / ${batch.items.length} 张</span>`
         : '<button class="btn btn-mini" data-review="start" type="button">分批练</button>'}</div>
-      <main class="content review-body">
-        <div class="card-wrap">
-          <div class="buddy">${TYPE_EMOJI[knowledge.type] || '📚'}</div>
-          <button class="card-name" id="card-name" type="button" aria-expanded="false">${esc(knowledge.name)}</button>
-          <div class="card-tip" id="card-tip">👆 点一下看内容</div>
-          <div class="card-content" id="card-content" hidden>
-            ${knowledge.text ? `<p class="card-text">${esc(knowledge.text)}</p>` : ''}
-            <div class="card-images" id="card-images"></div>
-            ${!knowledge.text && !knowledge.imageIds.length ? '<p class="muted">还没有写内容哦</p>' : ''}
+      <main class="content screen-content">
+        <div class="screen-inner">
+          <div class="card-wrap">
+            <div class="buddy">${TYPE_EMOJI[knowledge.type] || '📚'}</div>
+            <button class="card-name" id="card-name" type="button" aria-expanded="false">${esc(knowledge.name)}</button>
+            <div class="card-tip" id="card-tip">👆 点一下看内容</div>
+            <div class="card-content" id="card-content" hidden>
+              ${knowledge.text ? `<p class="card-text">${esc(knowledge.text)}</p>` : ''}
+              <div class="card-images" id="card-images"></div>
+              ${!knowledge.text && !knowledge.imageIds.length ? '<p class="muted">还没有写内容哦</p>' : ''}
+            </div>
           </div>
+          <div class="card-state"><span class="chip chip-${label.tone}">${esc(label.text)}</span></div>
         </div>
-        <div class="card-state"><span class="chip chip-${label.tone}">${esc(label.text)}</span></div>
       </main>
       <div class="actions">${actions}</div>
     </div>
@@ -1168,17 +1164,20 @@ export async function renderReview(planId) {
   bindReviewActions(plan, route, knowledge);
 }
 
-function renderReviewResult(plan, content) {
+function renderReviewResult(plan, content, actions) {
   setPage(`
-    <div class="page review-result">
+    <div class="page screen-page review-result">
       <header class="topbar">
         <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${esc(plan.name)}</h1>
       </header>
-      <main class="content center-box">
-        ${content}
-        <a class="btn btn-outline btn-block" href="#/">🏠 回首页</a>
+      <main class="content screen-content">
+        <div class="screen-inner center-box">${content}</div>
       </main>
+      <div class="bottombar result-actions">
+        ${actions}
+        <a class="btn btn-outline" href="#/">🏠 回首页</a>
+      </div>
     </div>
   `);
 }
@@ -1190,9 +1189,10 @@ function renderBatchDone(plan, route) {
   renderReviewResult(plan, `
     <p class="done-title">${count ? '这一批练完啦！' : '这一批已没有卡片'}</p>
     <p class="done-sub">计划已确认 ${plan.progress} / ${total} 张</p>
-    ${count ? `<p class="muted">本批 ${count} 张。可以按原顺序再练一遍。</p>
-      <button class="btn btn-outline btn-block" data-review="repeat" type="button">再练这批</button>` : ''}
-    <button class="btn btn-primary btn-block" data-review="next" type="button">${hasNext ? '下一批' : '完成计划'}</button>
+    ${count ? `<p class="muted">本批 ${count} 张。可以按原顺序再练一遍。</p>` : ''}
+  `, `
+    ${count ? '<button class="btn btn-outline" data-review="repeat" type="button">再练这批</button>' : ''}
+    <button class="btn btn-primary" data-review="next" type="button">${hasNext ? '下一批' : '完成计划'}</button>
   `);
   bindReviewActions(plan, route);
 }
@@ -1202,8 +1202,9 @@ function renderReviewEmpty(plan) {
     <div class="done-emoji">🧩</div>
     <p class="done-title">这份计划还没有内容</p>
     <p class="muted">去加知识，或者重新选一遍范围～</p>
-    <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 重建范围</a>
-    <a class="btn btn-outline btn-block" href="#/new">➕ 加一条知识</a>
+  `, `
+    <a class="btn btn-primary" href="#/plan/restart/${esc(plan.id)}">🔄 重建范围</a>
+    <a class="btn btn-outline" href="#/new">➕ 加一条知识</a>
   `);
 }
 
@@ -1214,7 +1215,8 @@ function renderReviewDone(plan) {
     <p class="done-title">全部复习完啦！</p>
     <p class="done-sub">${total} / ${total} 张</p>
     <p class="muted small">太厉害了，给自己鼓个掌吧 👏</p>
-    <a class="btn btn-primary btn-block" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
+  `, `
+    <a class="btn btn-primary" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
   `);
 }
 
