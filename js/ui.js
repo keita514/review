@@ -160,7 +160,7 @@ function planCardHtml(plan, tagsById, kbsById) {
   const finished = total > 0 && left === 0;
   const meta = !total
     ? '还没有符合范围的知识'
-    : finished ? '全部看完啦，真棒！' : `还剩 ${left} 张 · 已复习 ${done}/${total}`;
+    : finished ? '已到计划末尾' : `还剩 ${left} 张 · 当前位置 ${done + 1}/${total}`;
   return `
     <section class="plan-card">
       <div class="plan-head">
@@ -1048,32 +1048,111 @@ export async function renderRestart(planId) {
 
 // ---------- 复习 ----------
 
+function reviewPosition(plan) {
+  if (plan.batch?.items.length) {
+    const position = Math.min(plan.batch.progress, plan.batch.items.length - 1);
+    const index = plan.queue.indexOf(plan.batch.items[position]);
+    if (index !== -1) return index + 1;
+  }
+  return Math.min(plan.progress + 1, plan.queue.length);
+}
+
+function reviewSeekHtml(plan) {
+  const total = plan.queue.length;
+  if (total < 2) return '';
+  const position = reviewPosition(plan);
+  return `<div class="progress-wrap seek-wrap">
+    <input class="review-seek" id="review-seek" type="range" min="1" max="${total}" step="1" value="${position}"
+      style="--seek-fill:${(position - 1) * 100 / (total - 1)}%" aria-label="拖动跳题" aria-valuetext="第 ${position} / ${total} 张">
+  </div>`;
+}
+
 function bindReviewActions(plan, route, knowledge) {
   const buttons = [...document.querySelectorAll('[data-review]')];
-  for (const button of buttons) {
-    button.onclick = async () => {
-      const command = button.dataset.review;
-      buttons.forEach(btn => { btn.disabled = true; });
-      try {
-        if (command === 'start') {
-          const value = await promptDialog({ title: '每批练几个？', value: '10', inputMode: 'numeric' });
-          if (!value || location.hash !== route) return;
-          const size = Number(value);
-          if (!/^\d+$/.test(value) || !Number.isSafeInteger(size) || size < 1) {
-            toast('每批数量请输入正整数');
-            return;
-          }
-          await store.updateReview(plan.id, plan.updatedAt, 'start', { size });
-        } else {
-          await store.updateReview(plan.id, plan.updatedAt, command, { id: knowledge?.id, action: button.dataset.action });
+  const seek = document.getElementById('review-seek');
+  const positionLabel = document.getElementById('review-position');
+  const total = plan.queue.length;
+  const page = app.firstElementChild;
+  const stillHere = () => page.isConnected && location.hash === route;
+  let busy = false;
+
+  function preview(position) {
+    const text = `第 ${position} / ${total} 张`;
+    positionLabel.textContent = text;
+    seek.style.setProperty('--seek-fill', `${(position - 1) * 100 / (total - 1)}%`);
+    seek.setAttribute('aria-valuetext', text);
+  }
+
+  function resetSeek() {
+    seek.value = reviewPosition(plan);
+    preview(seek.valueAsNumber);
+  }
+
+  async function run(command, { action, position } = {}) {
+    if (busy || !stillHere()) return;
+    busy = true;
+    const keepFocus = command === 'seek' && seek && document.activeElement === seek;
+    buttons.forEach(btn => { btn.disabled = true; });
+    if (seek) seek.disabled = true;
+    try {
+      if (command === 'seek') {
+        if (plan.batch) {
+          const decision = confirmDialog({
+            title: '退出当前分批？',
+            message: `将跳到第 ${position} / ${total} 张。已答题的熟练度不变。`,
+            okText: '退出并跳题',
+          });
+          const [cancel, confirm] = modalEl.querySelectorAll('button');
+          cancel.focus();
+          cancel.closest('.modal-card').onkeydown = event => {
+            if (event.key === 'Escape') cancel.click();
+            if (event.key === 'Tab' && document.activeElement === (event.shiftKey ? cancel : confirm)) {
+              event.preventDefault();
+              (event.shiftKey ? confirm : cancel).focus();
+            }
+          };
+          if (!await decision || !stillHere()) return;
         }
-        if (location.hash === route) await renderReview(plan.id);
-      } catch (error) {
-        if (location.hash === route) toast('操作失败：' + (error.message || error));
-      } finally {
-        buttons.forEach(btn => { btn.disabled = false; });
+        const saved = await store.updateReview(plan.id, plan.updatedAt, 'seek', { id: plan.queue[position - 1], exitBatch: !!plan.batch });
+        if (!saved && stillHere()) toast('计划位置已更新，请重新选择');
+      } else if (command === 'start') {
+        const value = await promptDialog({ title: '每批练几个？', value: '10', inputMode: 'numeric' });
+        if (!value || !stillHere()) return;
+        const size = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(size) || size < 1) {
+          toast('每批数量请输入正整数');
+          return;
+        }
+        await store.updateReview(plan.id, plan.updatedAt, 'start', { size });
+      } else {
+        await store.updateReview(plan.id, plan.updatedAt, command, { id: knowledge?.id, action });
       }
+      if (stillHere()) await renderReview(plan.id);
+    } catch (error) {
+      if (stillHere()) toast('操作失败：' + (error.message || error));
+    } finally {
+      busy = false;
+      buttons.forEach(btn => { btn.disabled = false; });
+      if (seek?.isConnected) {
+        seek.disabled = false;
+        resetSeek();
+      }
+      if (keepFocus && location.hash === route) document.getElementById('review-seek')?.focus({ preventScroll: true });
+    }
+  }
+
+  if (seek) {
+    seek.oninput = () => preview(seek.valueAsNumber);
+    seek.onpointercancel = resetSeek;
+    seek.onchange = () => {
+      const position = seek.valueAsNumber;
+      if (position !== reviewPosition(plan)) run('seek', { position });
     };
+  }
+  for (const button of buttons) {
+    button.onclick = () => button.dataset.review === 'seek-last'
+      ? run('seek', { position: total })
+      : run(button.dataset.review, { action: button.dataset.action });
   }
 }
 
@@ -1112,9 +1191,9 @@ export async function renderReview(planId) {
       <header class="topbar">
         <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${OWNER_EMOJI[plan.owner] || ''} ${esc(plan.name)}</h1>
-        <span class="topbar-meta">${progress} / ${total}</span>
+        <span class="topbar-meta" id="review-position">第 ${reviewPosition(plan)} / ${total} 张</span>
       </header>
-      <div class="progress-wrap"><div class="progress"><i style="width:${(progress / total) * 100}%"></i></div></div>
+      ${reviewSeekHtml(plan)}
       <div class="batch-strip">${batch
         ? `<span class="batch-progress">本批已练 ${batch.progress} / ${batch.items.length} 张</span>`
         : '<button class="btn btn-mini" data-review="start" type="button">分批练</button>'}</div>
@@ -1168,12 +1247,15 @@ export async function renderReview(planId) {
 }
 
 function renderReviewResult(plan, content, actions) {
+  const seek = reviewSeekHtml(plan);
   setPage(`
-    <div class="page screen-page review-result">
+    <div class="page screen-page review-result owner-${esc(plan.owner)}">
       <header class="topbar">
         <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${esc(plan.name)}</h1>
+        ${seek ? `<span class="topbar-meta" id="review-position">第 ${reviewPosition(plan)} / ${plan.queue.length} 张</span>` : ''}
       </header>
+      ${seek}
       <main class="content screen-content">
         <div class="screen-inner center-box">${content}</div>
       </main>
@@ -1191,7 +1273,7 @@ function renderBatchDone(plan, route) {
   const hasNext = plan.progress + count < total;
   renderReviewResult(plan, `
     <p class="done-title">${count ? '这一批练完啦！' : '这一批已没有卡片'}</p>
-    <p class="done-sub">计划已确认 ${plan.progress} / ${total} 张</p>
+    ${total ? `<p class="done-sub">当前批起点：第 ${Math.min(plan.progress + 1, total)} / ${total} 张</p>` : ''}
     ${count ? `<p class="muted">本批 ${count} 张。可以按原顺序再练一遍。</p>` : ''}
   `, `
     ${count ? '<button class="btn btn-outline" data-review="repeat" type="button">再练这批</button>' : ''}
@@ -1215,12 +1297,14 @@ function renderReviewDone(plan) {
   const total = plan.queue.length;
   renderReviewResult(plan, `
     <div class="done-emoji">🎉</div>
-    <p class="done-title">全部复习完啦！</p>
+    <p class="done-title">到计划末尾啦！</p>
     <p class="done-sub">${total} / ${total} 张</p>
-    <p class="muted small">太厉害了，给自己鼓个掌吧 👏</p>
+    ${total > 1 ? '<p class="muted small">可以拖动进度条，回看前面的卡片。</p>' : ''}
   `, `
+    <button class="btn btn-outline" data-review="seek-last" type="button">回看最后一张</button>
     <a class="btn btn-primary" href="#/plan/restart/${esc(plan.id)}">🔄 再来一轮</a>
   `);
+  bindReviewActions(plan, location.hash);
 }
 
 // ---------- 备份与恢复 ----------

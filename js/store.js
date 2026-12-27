@@ -361,7 +361,7 @@ function makeBatch(queue, progress, size) {
   return items.length ? { size, items, progress: 0 } : null;
 }
 
-export async function updateReview(planId, expectedAt, command, { size, id, action } = {}) {
+export async function updateReview(planId, expectedAt, command, { size, id, action, exitBatch } = {}) {
   if (command === 'start' && (!Number.isSafeInteger(size) || size < 1)) {
     throw new Error('每批数量必须是正整数');
   }
@@ -385,6 +385,12 @@ export async function updateReview(planId, expectedAt, command, { size, id, acti
       scored = { ...item, mastery: applyAction(item.mastery, action, item.createdAt, at), updatedAt: at };
       if (batch) next.batch = { ...batch, progress: batch.progress + 1 };
       else next.progress += 1;
+    } else if (command === 'seek') {
+      if (batch && exitBatch !== true) return {};
+      const index = next.queue.indexOf(id);
+      if (index < 0 || (!batch && index === next.progress)) return {};
+      next.progress = index;
+      delete next.batch;
     } else {
       if (!batch || batch.progress < batch.items.length) return {};
       if (command === 'repeat') {
