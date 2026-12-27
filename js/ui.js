@@ -228,7 +228,7 @@ export async function renderHome() {
       ? `☁️ 待上传 ${syncInfo.pending + syncInfo.pendingImages} 项`
       : '☁️ 已和远端一致';
   setPage(`
-    <div class="page">
+    <div class="page home-page">
       <header class="topbar"><h1>复习工具 🎈</h1></header>
       <main class="content home">
         <div class="home-actions">
@@ -838,27 +838,28 @@ export async function renderPlanEdit(planId, owner) {
   };
 
   setPage(`
-    <div class="page screen-page plan-edit">
+    <div class="page screen-page plan-edit" data-owner="${esc(useOwner)}">
       <header class="topbar">
-        <a class="back" href="#/">←</a>
+        <a class="back" href="#/" aria-label="回首页">←</a>
         <h1>${planId ? '编辑计划' : '新建计划'}</h1>
         ${planId ? `<button class="icon-btn" id="btn-del-plan" type="button" aria-label="删除计划">🗑️</button>` : ''}
       </header>
       <main class="content screen-content">
         <div class="form screen-inner">
-          <div class="owner-static"><span class="field-label">归属</span>${OWNER_EMOJI[useOwner] || ''} ${esc(ownerName(useOwner))}<span class="hint">计划属于一个人</span></div>
-          <label class="field">
-            <span class="field-label">📛 计划名 *</span>
-            <input id="p-name" type="text" autocomplete="off" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
+          <div class="owner-static"><span class="owner-avatar" aria-hidden="true">${OWNER_EMOJI[useOwner] || ''}</span><strong>归属：${esc(ownerName(useOwner))}</strong><span class="hint">计划属于一个人</span></div>
+          <label class="field plan-panel">
+            <span class="field-label">计划名 <span class="required">*</span></span>
+            <input id="p-name" type="text" autocomplete="off" aria-required="true" placeholder="例如 新概念 Lesson3 生词" value="${esc(planForm.name)}">
           </label>
-          <div class="field">
-            <span class="field-label">🎯 包含哪些知识（任一条命中就算）</span>
+          <section class="field plan-panel" aria-labelledby="plan-scope-label">
+            <h2 class="field-label" id="plan-scope-label">复习范围</h2>
+            <p class="hint">命中任一条范围的知识都会加入。</p>
             <div id="entries"></div>
             <button class="btn btn-mini btn-inline" id="btn-add-entry" type="button" ${kbs.length ? '' : 'disabled'}>＋ 再加一条范围</button>
             ${kbs.length ? '' : '<span class="hint">这个还没有知识库，先去「📚 知识库 · 章节」建一个</span>'}
-          </div>
-          <div class="field">
-            <span class="field-label">🔥 熟练度范围</span>
+          </section>
+          <section class="field plan-panel" aria-labelledby="plan-ranges-label">
+            <h2 class="field-label" id="plan-ranges-label">熟练度范围</h2>
             <div class="check-list" id="ranges">
               ${[['due', '⭐ 需复习（0–10）'], ['mastered', '🏆 熟练（100）'], ['discarded', '🙈 废弃（-1）']]
                 .map(([key, label]) => `
@@ -867,7 +868,7 @@ export async function renderPlanEdit(planId, owner) {
                     <span>${label}</span>
                   </label>`).join('')}
             </div>
-          </div>
+          </section>
           <p class="form-error" id="plan-error" role="alert" hidden></p>
         </div>
       </main>
@@ -885,13 +886,13 @@ export async function renderPlanEdit(planId, owner) {
             .concat(tagsOf(entry.kbId).map(tag => ({ value: tag.id, label: tag.name })));
           return `
             <div class="entry-row" data-index="${index}">
-              <select data-field="kbId">
+              <label class="entry-library">知识库<select data-field="kbId">
                 ${optionsHtml(kbs.map(kb => ({ value: kb.id, label: kb.name })), entry.kbId)}
-              </select>
-              <select data-field="tagId">${optionsHtml(tagList, entry.tagId)}</select>
-              <select data-field="type">
+              </select></label>
+              <label>章节<select data-field="tagId">${optionsHtml(tagList, entry.tagId)}</select></label>
+              <label>类型<select data-field="type">
                 ${optionsHtml([{ value: ALL, label: '全部类型' }].concat(TYPES.map(t => ({ value: t.id, label: t.name }))), entry.type)}
-              </select>
+              </select></label>
               <button class="icon-btn" data-del="${index}" type="button" aria-label="删掉这一条">✕</button>
             </div>`;
         }).join('')
@@ -1120,9 +1121,11 @@ export async function renderReview(planId) {
       <main class="content screen-content">
         <div class="screen-inner">
           <div class="card-wrap">
-            <div class="buddy">${TYPE_EMOJI[knowledge.type] || '📚'}</div>
-            <button class="card-name" id="card-name" type="button" aria-expanded="false">${esc(knowledge.name)}</button>
-            <div class="card-tip" id="card-tip">👆 点一下看内容</div>
+            <button class="card-name" id="card-name" type="button" aria-expanded="false" aria-controls="card-content">
+              <span class="buddy" aria-hidden="true">${TYPE_EMOJI[knowledge.type] || '📚'}</span>
+              <span class="card-word">${esc(knowledge.name)}</span>
+              <span class="card-tip" id="card-tip">点一下看内容</span>
+            </button>
             <div class="card-content" id="card-content" hidden>
               ${knowledge.text ? `<p class="card-text">${esc(knowledge.text)}</p>` : ''}
               <div class="card-images" id="card-images"></div>
