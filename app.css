@@ -469,7 +469,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: #fff;
   font-size: 25px;
 }
-.card-word { max-width: 100%; font-size: 44px; font-weight: 900; line-height: 1.12; overflow-wrap: anywhere; }
+/* anywhere 而非 break-word：后者不减 min-content，超长单词会把移动版式撑宽 */
+.card-word { width: 100%; font-size: 44px; font-weight: 900; line-height: 1.12; overflow-wrap: anywhere; }
 .card-tip { font-size: 14px; color: var(--review-ink); }
 .card-content { padding: 17px; border-top: 1px solid var(--review-line); color: var(--review-ink); }
 .card-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 20px; line-height: 1.55; }

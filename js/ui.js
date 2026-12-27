@@ -1057,6 +1057,29 @@ function reviewPosition(plan) {
   return Math.min(plan.progress + 1, plan.queue.length);
 }
 
+const WORD_SIZE_MAX = 44;
+const WORD_SIZE_MIN = 22;
+
+// 44px 下长单词会被迫从字母中间断开，按最长的整词逐级缩到能一行放下为止
+function fitCardWord(el) {
+  el.style.fontSize = '';
+  const longest = (el.textContent.match(/\S+/g) || []).reduce((a, w) => (w.length > a.length ? w : a), '');
+  const avail = el.getBoundingClientRect().width;
+  if (!longest || avail <= 0) return;
+  const probe = document.createElement('span');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;white-space:nowrap';
+  probe.textContent = longest;
+  el.appendChild(probe);
+  const fits = () => probe.getBoundingClientRect().width <= avail - 1;
+  let size = WORD_SIZE_MAX;
+  while (!fits() && size > WORD_SIZE_MIN) {
+    size -= 2;
+    el.style.fontSize = size + 'px';
+  }
+  probe.remove();
+}
+
 function reviewSeekHtml(plan) {
   const total = plan.queue.length;
   if (total < 2) return '';
@@ -1202,7 +1225,7 @@ export async function renderReview(planId) {
           <div class="card-wrap">
             <button class="card-name" id="card-name" type="button" aria-expanded="false" aria-controls="card-content">
               <span class="buddy" aria-hidden="true">${TYPE_EMOJI[knowledge.type] || '📚'}</span>
-              <span class="card-word">${esc(knowledge.name)}</span>
+              <span class="card-word" id="card-word">${esc(knowledge.name)}</span>
               <span class="card-tip" id="card-tip">点一下看内容</span>
             </button>
             <div class="card-content" id="card-content" hidden>
@@ -1219,9 +1242,12 @@ export async function renderReview(planId) {
   `);
 
   const nameEl = document.getElementById('card-name');
+  const wordEl = document.getElementById('card-word');
   const tipEl = document.getElementById('card-tip');
   const contentEl = document.getElementById('card-content');
   const imagesEl = document.getElementById('card-images');
+
+  fitCardWord(wordEl);
 
   for (const imageId of knowledge.imageIds) {
     const record = await store.getImage(imageId);
