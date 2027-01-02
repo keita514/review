@@ -94,8 +94,8 @@ export function withPlanQueue(plan, queue, progress) {
   const items = batch.items.filter(id => remaining.has(id));
   const reviewed = batch.items.slice(0, batch.progress);
   const batchProgress = reviewed.filter(id => remaining.has(id)).length;
-  if (!items.every((id, index) => queue[progress + index] === id)) {
-    // 同步或旧设备插入的卡片不能挤进已经开始的批次。
+  // 同步或旧设备插入的卡片不能挤进已经开始的批次（重练轮的卡本来就散在批次区间内，不再强制连续）
+  if ((batch.round || 1) === 1 && !items.every((id, index) => queue[progress + index] === id)) {
     const active = new Set(items);
     queue = queue.slice(0, progress).concat(items, queue.slice(progress).filter(id => !active.has(id)));
   }

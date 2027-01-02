@@ -177,7 +177,10 @@ function planCardHtml(plan, tagsById, kbsById) {
 }
 
 function scopeSummary(plan, kbsById, tagsById) {
-  if (plan.batch) return `分批练 · 本批 ${plan.batch.progress}/${plan.batch.items.length} 张`;
+  if (plan.batch) {
+    const round = plan.batch.round || 1;
+    return `分批练 · ${round > 1 ? `第 ${round} 轮 ` : ''}${plan.batch.progress}/${plan.batch.items.length} 张`;
+  }
   if (!(plan.scope || []).length) return '还没设置范围';
   const parts = plan.scope.map(entry => {
     const kb = kbsById.get(entry.kbId);
@@ -1080,6 +1083,14 @@ function fitCardWord(el) {
   probe.remove();
 }
 
+function batchProgressText(batch) {
+  const round = batch.round || 1;
+  const answered = Math.min(batch.progress, batch.items.length);
+  return round === 1
+    ? `本批 ${batch.items.length} 张 · 已答 ${answered}`
+    : `第 ${round} 轮 · ${batch.items.length} 张重练 · 已答 ${answered}`;
+}
+
 function reviewSeekHtml(plan) {
   const total = plan.queue.length;
   if (total < 2) return '';
@@ -1148,6 +1159,14 @@ function bindReviewActions(plan, route, knowledge) {
         }
         await store.updateReview(plan.id, plan.updatedAt, 'start', { size });
       } else {
+        if (action === 'discard') {
+          const ok = await confirmDialog({
+            title: '废弃这张卡？',
+            message: `「${knowledge?.name}」不再进入需复习范围。`,
+            okText: '废弃',
+          });
+          if (!ok || !stillHere()) return;
+        }
         await store.updateReview(plan.id, plan.updatedAt, command, { id: knowledge?.id, action });
       }
       if (stillHere()) await renderReview(plan.id);
@@ -1204,8 +1223,7 @@ export async function renderReview(planId) {
   const label = masteryLabel(knowledge.mastery);
   const actions = isDue(knowledge.mastery)
     ? `<button class="btn act-unknown" data-review="rate" data-action="unknown" type="button">❌ 不会</button>
-       <button class="btn act-know" data-review="rate" data-action="know" type="button">✅ 会</button>
-       <button class="btn act-text" data-review="rate" data-action="discard" type="button">废弃</button>`
+       <button class="btn act-know" data-review="rate" data-action="know" type="button">✅ 会</button>`
     : `<button class="btn act-know" data-review="rate" data-action="know" type="button">✅ 会</button>
        <button class="btn act-text" data-review="rate" data-action="relearn" type="button">重新复习</button>`;
 
@@ -1218,7 +1236,7 @@ export async function renderReview(planId) {
       </header>
       ${reviewSeekHtml(plan)}
       <div class="batch-strip">${batch
-        ? `<span class="batch-progress">本批已练 ${batch.progress} / ${batch.items.length} 张</span>`
+        ? `<span class="batch-progress">${batchProgressText(batch)}</span>`
         : '<button class="btn btn-mini" data-review="start" type="button">分批练</button>'}</div>
       <main class="content screen-content">
         <div class="screen-inner">
@@ -1232,6 +1250,7 @@ export async function renderReview(planId) {
               ${knowledge.text ? `<p class="card-text">${esc(knowledge.text)}</p>` : ''}
               <div class="card-images" id="card-images"></div>
               ${!knowledge.text && !knowledge.imageIds.length ? '<p class="muted">还没有写内容哦</p>' : ''}
+              <button class="card-discard" data-review="rate" data-action="discard" type="button">🙈 废弃这张</button>
             </div>
           </div>
           <div class="card-state"><span class="chip chip-${label.tone}">${esc(label.text)}</span></div>
@@ -1294,13 +1313,14 @@ function renderReviewResult(plan, content, actions) {
 }
 
 function renderBatchDone(plan, route) {
-  const count = plan.batch.items.length;
+  const count = (plan.batch.origin || plan.batch.items).length;
+  const rounds = plan.batch.round || 1;
   const total = plan.queue.length;
   const hasNext = plan.progress + count < total;
   renderReviewResult(plan, `
-    <p class="done-title">${count ? '这一批练完啦！' : '这一批已没有卡片'}</p>
-    ${total ? `<p class="done-sub">当前批起点：第 ${Math.min(plan.progress + 1, total)} / ${total} 张</p>` : ''}
-    ${count ? `<p class="muted">本批 ${count} 张。可以按原顺序再练一遍。</p>` : ''}
+    <p class="done-title">${count ? '这一批全部学会啦！' : '这一批已没有卡片'}</p>
+    ${total ? `<p class="done-sub">本批 ${count} 张 · 练了 ${rounds} 轮</p>` : ''}
+    ${count ? '<p class="muted">点过「不会」的都重练到会了，真棒！</p>' : ''}
   `, `
     ${count ? '<button class="btn btn-outline" data-review="repeat" type="button">再练这批</button>' : ''}
     <button class="btn btn-primary" data-review="next" type="button">${hasNext ? '下一批' : '完成计划'}</button>

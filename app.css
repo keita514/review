@@ -478,6 +478,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .card-text + .card-images:not(:empty) { margin-top: 12px; }
 .card-images img { width: 124px; height: 124px; object-fit: cover; border-radius: 18px; }
 .card-state { margin-top: 13px; text-align: center; }
+.card-discard { display: block; margin: 15px auto 0; padding: 9px 18px; border: 1px dashed var(--review-line); border-radius: 12px; background: none; color: #a5917c; font-size: 14px; }
 
 .actions {
   display: grid;
@@ -491,7 +492,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .act-know { background: #a8e8bb; color: #16462a; box-shadow: 0 3px 0 #76bc8d; }
 .act-unknown { background: #ffdce0; color: #7b2932; box-shadow: 0 3px 0 #dfa8ac; }
 .actions [data-action="relearn"] { background: #fff; color: #6b5d50; font-size: 17px; box-shadow: 0 3px 0 var(--line); }
-.actions [data-action="discard"] { grid-column: 1 / -1; min-height: 44px; color: #6b5d50; font-size: 14px; }
 
 .center-box {
   display: flex;

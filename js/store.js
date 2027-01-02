@@ -358,7 +358,23 @@ function nextPlanTime(plan, at = now()) {
 
 function makeBatch(queue, progress, size) {
   const items = queue.slice(progress, progress + size);
-  return items.length ? { size, items, progress: 0 } : null;
+  // origin 是这批的原始全部卡；items 是当前轮要练的卡，点过不会的在下一轮重练
+  return items.length ? { size, start: progress, origin: items.slice(), items, progress: 0, missed: [], round: 1 } : null;
+}
+
+// 一批要整轮全部点「会」才算完：不会/重新复习的卡在整轮结束后重练
+function advanceBatch(batch, action, id) {
+  const missed = (batch.missed || []).slice();
+  if ((action === 'unknown' || action === 'relearn') && !missed.includes(id)) missed.push(id);
+  if (action === 'discard') {
+    const index = missed.indexOf(id);
+    if (index !== -1) missed.splice(index, 1);
+  }
+  const progress = batch.progress + 1;
+  if (progress >= batch.items.length && missed.length) {
+    return { ...batch, origin: batch.origin || batch.items, items: missed, progress: 0, missed: [], round: (batch.round || 1) + 1 };
+  }
+  return { ...batch, progress, missed };
 }
 
 export async function updateReview(planId, expectedAt, command, { size, id, action, exitBatch } = {}) {
@@ -383,7 +399,7 @@ export async function updateReview(planId, expectedAt, command, { size, id, acti
       if (currentId !== id || !item) return {};
       const at = Math.max(now(), (item.updatedAt || 0) + 1);
       scored = { ...item, mastery: applyAction(item.mastery, action, item.createdAt, at), updatedAt: at };
-      if (batch) next.batch = { ...batch, progress: batch.progress + 1 };
+      if (batch) next.batch = advanceBatch(batch, action, id);
       else next.progress += 1;
     } else if (command === 'seek') {
       if (batch && exitBatch !== true) return {};
@@ -394,10 +410,12 @@ export async function updateReview(planId, expectedAt, command, { size, id, acti
     } else {
       if (!batch || batch.progress < batch.items.length) return {};
       if (command === 'repeat') {
-        if (!batch.items.length) return {};
-        next.batch = { ...batch, progress: 0 };
+        const origin = batch.origin || batch.items;
+        if (!origin.length) return {};
+        next.batch = { ...batch, items: origin.slice(), origin: origin.slice(), progress: 0, missed: [], round: 1 };
       } else if (command === 'next') {
-        next.progress += batch.items.length;
+        const span = (batch.origin || batch.items).length;
+        next.progress = (batch.start ?? next.progress) + span;
         next.batch = makeBatch(next.queue, next.progress, batch.size);
       } else return {};
     }

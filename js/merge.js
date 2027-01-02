@@ -57,7 +57,8 @@ export function repairPlans(plans, knowledge) {
 
     const repaired = withPlanQueue(plan, queue, Math.min(progress, queue.length));
     queue = repaired.queue;
-    const insertAt = repaired.progress + (repaired.batch?.items.length || 0);
+    const batch = repaired.batch;
+    const insertAt = repaired.progress + ((batch?.origin || batch?.items)?.length || 0);
     for (const item of knowledge) {
       if (!matchPlan(item, repaired) || queue.includes(item.id)) continue;
       const next = queueInsert(queue, insertAt, item.id);
